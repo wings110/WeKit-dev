@@ -148,6 +148,7 @@ android {
             "**.bin",
             "kotlin-tooling-metadata.json",
             "META-INF/INDEX.LIST",
+            "META-INF/LICENSE.md",
             // Monet reads host resource tables with default framework loading disabled.
             "frameworks/android/**",
             // Monet signs with RSA; Picnic's post-quantum lookup tables are unused.
