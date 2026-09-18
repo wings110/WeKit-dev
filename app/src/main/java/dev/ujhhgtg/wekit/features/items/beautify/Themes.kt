@@ -1433,7 +1433,7 @@ object Themes : ClickableFeature(), IResolveDex {
 
     private val classSmileyTabAdapter by dexClass {
         matcher {
-            usingStrings("MicroMsg.emoji.SmileyPanel.SmileyTabAdapter", "setSelection: %s")
+            usingStrings("MicroMsg.emoji.SmileyPanel.SmileyTabAdapter", "setSelection %s, from=%s, to=%s, changed=%s, selectedId=%s")
         }
     }
 
