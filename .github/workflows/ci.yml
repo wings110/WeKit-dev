@@ -4,6 +4,11 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: '要构建的 Commit SHA（留空则使用当前分支最新提交）'
+        required: false
+        type: string
 
 jobs:
   build:
@@ -11,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.commit_sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
 
@@ -48,22 +54,8 @@ jobs:
           cargo xtask configure
           cargo xtask build --native-only
 
-      - name: Setup signing keystore
-        run: |
-          if [ -n "${{ secrets.WEKITE_KEYSTORE_B64 }}" ]; then
-            echo "${{ secrets.WEKITE_KEYSTORE_B64 }}" | base64 -d > wekite-release.jks
-            echo "keystore ready: $(stat -c%s wekite-release.jks) bytes"
-          else
-            echo "no keystore secret, using debug signing"
-          fi
-
       - name: Build APK
-        run: ./gradlew assembleStandardRelease --warning-mode all --rerun-tasks
-        env:
-          WEKIT_KEYSTORE_FILE: ${{ github.workspace }}/wekite-release.jks
-          WEKIT_KEYSTORE_PASSWORD: ${{ secrets.WEKITE_KEYSTORE_PASSWORD }}
-          WEKIT_KEY_ALIAS: ${{ secrets.WEKITE_KEY_ALIAS }}
-          WEKIT_KEY_PASSWORD: ${{ secrets.WEKITE_KEY_PASSWORD }}
+        run: ./gradlew assembleStandardDebug --warning-mode all --rerun-tasks
 
       - name: Verify DEX class names survive R8 (keepRules)
         run: |
@@ -104,6 +96,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.commit_sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
 
@@ -129,7 +122,7 @@ jobs:
           test -x "$NDK_BIN/armv7a-linux-androideabi$MIN_SDK-clang"
           test -x "$NDK_BIN/llvm-strip"
 
-      - name: Download Release APK artifact
+      - name: Download APK artifact
         uses: actions/download-artifact@v8
         with:
           name: wekite-apk
@@ -137,10 +130,10 @@ jobs:
 
       - name: Build Zygisk module
         run: |
-          APK_PATH=$(find artifacts -name "WeKite-*standard-release.apk" | head -1)
+          APK_PATH=$(find artifacts -name "*.apk" | head -1)
           echo "APK: $APK_PATH"
           test -n "$APK_PATH"
-          ./x zygisk build --apk-release --release --skip-apk-build \
+          ./x zygisk build --release --skip-apk-build \
             --apk "$APK_PATH"
 
       - name: Upload Zygisk module
