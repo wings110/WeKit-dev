@@ -237,7 +237,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature(), IResolveDex {
         newState: WeChatroomSyncState,
         selfWxId: String,
     ): Boolean =
-        newState.roomId.isChatroomId() &&
+        newState.roomId.isSupportedChatroomId() &&
             (oldState == null || selfWxId !in oldState.memberIds) &&
             selfWxId in newState.memberIds
 
