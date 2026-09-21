@@ -17,8 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.ujhhgtg.wekit.R
-import dev.ujhhgtg.wekit.features.api.core.WeApi
 import dev.ujhhgtg.wekit.features.api.core.WeMessageApi
+import dev.ujhhgtg.wekit.features.api.core.models.MessageInfo
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.preferences.WePrefs
@@ -30,7 +30,6 @@ import dev.ujhhgtg.wekit.utils.HookCallback
 import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.hookDirectly
-import dev.ujhhgtg.reflekt.reflekt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -72,31 +71,19 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
     override fun onEnable() {
         if (!scope.coroutineContext[Job]!!.isActive) scope = newScope()
 
-        // 直接复用 WeMessageApi 解析好的 MsgInfoStorage.insertHook 点
+        // 监听消息入库 Hook 点
         registerUnhook(WeMessageApi.methodMsgInfoStorageInsertMessage.method.hookDirectly(object : HookCallback() {
             override fun afterHookedMethod(param: HookParam) {
                 val msgInfoObj = param.args[0] ?: return
                 
-                // 动态反射读取 MsgInfo 关键字段
-                val talker = runCatching { 
-                    msgInfoObj.reflekt().firstField { 
-                        it.type == String::class.java && (it.name == "field_talker" || it.name == "talker") 
-                    }.get() as? String 
-                }.getOrNull() ?: return
+                // 直接使用 WeKit 内置的 MessageInfo 进行安全包装，彻底抛弃手动反射
+                val msgInfo = runCatching { MessageInfo(msgInfoObj) }.getOrNull() ?: return
+                val talker = msgInfo.talker
                 
                 if (!talker.isSupportedChatroomId()) return
 
-                val type = runCatching { 
-                    msgInfoObj.reflekt().firstField { 
-                        it.type == Int::class.java && (it.name == "field_type" || it.name == "type") 
-                    }.get() as? Int 
-                }.getOrNull() ?: return
-                
-                val content = runCatching { 
-                    msgInfoObj.reflekt().firstField { 
-                        it.type == String::class.java && (it.name == "field_content" || it.name == "content") 
-                    }.get() as? String 
-                }.getOrNull() ?: ""
+                val type = msgInfo.typeCode
+                val content = msgInfo.content ?: ""
 
                 // 步骤 1：拦截 10000/10002 系统消息做标记
                 if (type == 10000 || type == 10002) {
@@ -128,7 +115,6 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
     }
 
     override fun onClick(context: ComponentActivity) {
-        // UI 配置逻辑保持原样，完全不受底层 Hook 更改影响
         showComposeDialog(context) {
             val savedCount = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT)
                 .coerceIn(1, MAX_REPLY_COUNT)
@@ -220,7 +206,6 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
     }
 
     private fun submitReplies(roomId: String) {
-        // 轻量级去重，防止极短时间内的多条普通消息并发触发
         if (!markDedupKey(roomId)) return
 
         val count = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT).coerceIn(1, MAX_REPLY_COUNT)
