@@ -17,13 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.ujhhgtg.wekit.R
-import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
-import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
 import dev.ujhhgtg.wekit.features.api.core.WeApi
-import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
 import dev.ujhhgtg.wekit.features.api.core.WeMessageApi
-import dev.ujhhgtg.wekit.features.api.core.models.ChatroomSyncStateReadResult
-import dev.ujhhgtg.wekit.features.api.core.models.WeChatroomSyncState
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.preferences.WePrefs
@@ -35,6 +30,7 @@ import dev.ujhhgtg.wekit.utils.HookCallback
 import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.hookDirectly
+import dev.ujhhgtg.reflekt.reflekt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,12 +38,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.luckypray.dexkit.DexKitBridge
-import java.util.IdentityHashMap
 import java.util.LinkedHashMap
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
-object AutoReplyAfterJoinGroup : ClickableFeature(), IResolveDex {
+object AutoReplyAfterJoinGroup : ClickableFeature() {
 
     override val technicalId = "加入群聊自动回复"
     override val nameRes = R.string.feature_auto_reply_after_join_group_name
@@ -57,7 +52,6 @@ object AutoReplyAfterJoinGroup : ClickableFeature(), IResolveDex {
     override val defaultEnabled: Boolean = true
 
     private const val TAG = "AutoReplyAfterJoinGroup"
-    private const val MAX_SNAPSHOTS = 128
     private const val MAX_DEDUP_KEYS = 256
 
     private const val KEY_REPLY_COUNT = "auto_reply_after_join_group_count"
@@ -70,120 +64,71 @@ object AutoReplyAfterJoinGroup : ClickableFeature(), IResolveDex {
     private const val MAX_INTERVAL_MS = 60_000L
     private const val MAX_MESSAGE_LENGTH = 4_000
 
-    private val methodSyncChatroomMembers by dexMethod()
-    private val stateLock = Any()
-    private val snapshots = IdentityHashMap<HookParam, SyncSnapshot>()
+    // 状态记录
+    private val pendingWelcomeRooms = ConcurrentHashMap<String, Long>()
     private val dedupKeys = LinkedHashMap<String, Unit>(MAX_DEDUP_KEYS, 0.75f, true)
-    private var observedSelfWxId: String? = null
     private var scope = newScope()
-
-    private data class SyncSnapshot(
-        val roomId: String,
-        val oldState: ChatroomSyncStateReadResult,
-        val selfWxId: String,
-    )
-
-    override fun resolveDex(dexKit: DexKitBridge) {
-        val matches = dexKit.findMethod {
-            matcher {
-                returnType = "boolean"
-                paramCount(10, 11)
-                usingStrings("MicroMsg.ChatroomMembersLogic", "SyncAddChatroomMember")
-            }
-        }.filter { method ->
-            val params = method.paramTypeNames
-            params[0] == "java.lang.String" &&
-                params[1] == "java.lang.String" &&
-                params[3] == "int" &&
-                params[4] == "int" &&
-                params[5] == "int" &&
-                params[6] == "java.lang.String" &&
-                params[8] == "boolean" &&
-                params[9] == "boolean" &&
-                (params.size == 10 || params[10] == "int") &&
-                params[2] !in PRIMITIVE_TYPE_NAMES &&
-                params[7] !in PRIMITIVE_TYPE_NAMES
-        }
-
-        check(matches.size == 1) {
-            "expected one ChatroomMembersLogic sync method, found ${matches.size}: " +
-                matches.joinToString { it.descriptor }
-        }
-        methodSyncChatroomMembers.setDescriptor(matches.single())
-    }
 
     override fun onEnable() {
         if (!scope.coroutineContext[Job]!!.isActive) scope = newScope()
 
-        registerUnhook(methodSyncChatroomMembers.method.hookDirectly(object : HookCallback() {
-            override fun beforeHookedMethod(param: HookParam) {
-                val roomId = param.args[0] as String
-                if (!roomId.isSupportedChatroomId()) return
-
-                val selfWxId = WeApi.selfWxId
-                if (selfWxId.isEmpty()) return
-
-                val snapshot = SyncSnapshot(roomId, WeDatabaseApi.getChatroomSyncState(roomId), selfWxId)
-                synchronized(stateLock) {
-                    observeAccount(selfWxId)
-                    if (snapshots.size >= MAX_SNAPSHOTS) snapshots.entries.iterator().run {
-                        next()
-                        remove()
-                    }
-                    snapshots[param] = snapshot
-                }
-            }
-
+        // 直接复用 WeMessageApi 解析好的 MsgInfoStorage.insertHook 点
+        registerUnhook(WeMessageApi.methodMsgInfoStorageInsertMessage.method.hookDirectly(object : HookCallback() {
             override fun afterHookedMethod(param: HookParam) {
-                val selfWxId = WeApi.selfWxId
-                val snapshot = synchronized(stateLock) {
-                    val pendingSnapshot = snapshots.remove(param) ?: return
-                    if (selfWxId != pendingSnapshot.selfWxId) {
-                        observeAccount(selfWxId)
-                        return
-                    }
-                    observeAccount(selfWxId)
-                    pendingSnapshot
-                }
-                if (param.throwable != null) return
+                val msgInfoObj = param.args[0] ?: return
+                
+                // 动态反射读取 MsgInfo 关键字段
+                val talker = runCatching { 
+                    msgInfoObj.reflekt().firstField { 
+                        it.type == String::class.java && (it.name == "field_talker" || it.name == "talker") 
+                    }.get() as? String 
+                }.getOrNull() ?: return
+                
+                if (!talker.isSupportedChatroomId()) return
 
-                val oldState = when (snapshot.oldState) {
-                    ChatroomSyncStateReadResult.MissingRow -> null
-                    is ChatroomSyncStateReadResult.Available -> snapshot.oldState.state
-                    ChatroomSyncStateReadResult.Unavailable -> {
-                        WeLogger.d(TAG, "skip unavailable pre-sync state for ${snapshot.roomId}")
-                        return
+                val type = runCatching { 
+                    msgInfoObj.reflekt().firstField { 
+                        it.type == Int::class.java && (it.name == "field_type" || it.name == "type") 
+                    }.get() as? Int 
+                }.getOrNull() ?: return
+                
+                val content = runCatching { 
+                    msgInfoObj.reflekt().firstField { 
+                        it.type == String::class.java && (it.name == "field_content" || it.name == "content") 
+                    }.get() as? String 
+                }.getOrNull() ?: ""
+
+                // 步骤 1：拦截 10000/10002 系统消息做标记
+                if (type == 10000 || type == 10002) {
+                    if (content.contains("加入") || content.contains("邀请") || 
+                        content.contains("joined") || content.contains("invited")) {
+                        WeLogger.i(TAG, "Detected join sys msg in $talker, marking as pending.")
+                        pendingWelcomeRooms[talker] = System.currentTimeMillis()
                     }
-                }
-                val newState = when (val result = WeDatabaseApi.getChatroomSyncState(snapshot.roomId)) {
-                    is ChatroomSyncStateReadResult.Available -> result.state
-                    ChatroomSyncStateReadResult.MissingRow -> {
-                        WeLogger.d(TAG, "skip missing post-sync state for ${snapshot.roomId}")
-                        return
-                    }
-                    ChatroomSyncStateReadResult.Unavailable -> {
-                        WeLogger.d(TAG, "skip unavailable post-sync state for ${snapshot.roomId}")
-                        return
-                    }
+                    return
                 }
 
-                if (!shouldMuteJoinedGroup(oldState, newState, snapshot.selfWxId)) return
-
-                submitReplies(snapshot.roomId, newState, snapshot.selfWxId)
+                // 步骤 2：拦截普通消息，如果是标记群的首条消息，立即触发回复
+                if (pendingWelcomeRooms.containsKey(talker)) {
+                    val joinTime = pendingWelcomeRooms.remove(talker) ?: 0L
+                    // 防止意外的陈旧标记（如 5 分钟内必须有普通消息触发）
+                    if (System.currentTimeMillis() - joinTime < 5 * 60 * 1000) {
+                        WeLogger.i(TAG, "First normal message intercepted in $talker, triggering reply.")
+                        submitReplies(talker)
+                    }
+                }
             }
         }))
     }
 
     override fun onDisable() {
         scope.cancel()
-        synchronized(stateLock) {
-            snapshots.clear()
-            dedupKeys.clear()
-            observedSelfWxId = null
-        }
+        pendingWelcomeRooms.clear()
+        dedupKeys.clear()
     }
 
     override fun onClick(context: ComponentActivity) {
+        // UI 配置逻辑保持原样，完全不受底层 Hook 更改影响
         showComposeDialog(context) {
             val savedCount = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT)
                 .coerceIn(1, MAX_REPLY_COUNT)
@@ -205,7 +150,6 @@ object AutoReplyAfterJoinGroup : ClickableFeature(), IResolveDex {
                 }.toMutableStateList()
             }
 
-            // 根据草稿条数应用到 items：增加或删除输入框
             fun applyCount() {
                 val target = countDraft.toIntOrNull()?.coerceIn(1, MAX_REPLY_COUNT) ?: return
                 countDraft = target.toString()
@@ -217,44 +161,28 @@ object AutoReplyAfterJoinGroup : ClickableFeature(), IResolveDex {
                 title = { Text(stringResource(R.string.feature_auto_reply_after_join_group_name)) },
                 text = {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        // 条数：输入框 + 确定按钮
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                         ) {
                             TextField(
                                 value = countDraft,
-                                onValueChange = { input ->
-                                    countDraft = input.filter { it.isDigit() }
-                                },
+                                onValueChange = { input -> countDraft = input.filter { it.isDigit() } },
                                 modifier = Modifier.weight(1f),
-                                label = {
-                                    Text(stringResource(R.string.auto_reply_after_join_group_count_label))
-                                }
+                                label = { Text(stringResource(R.string.auto_reply_after_join_group_count_label)) }
                             )
-                            Button(
-                                onClick = { applyCount() },
-                                modifier = Modifier.padding(start = 8.dp)
-                            ) {
+                            Button(onClick = { applyCount() }, modifier = Modifier.padding(start = 8.dp)) {
                                 Text(stringResource(R.string.dialog_confirm))
                             }
                         }
 
-                        // 每条内容输入框（数量由 countDraft 决定）
                         items.forEachIndexed { index, value ->
                             key(index) {
                                 TextField(
                                     value = value,
                                     onValueChange = { items[index] = it },
                                     modifier = Modifier.fillMaxWidth(),
-                                    label = {
-                                        Text(
-                                            stringResource(
-                                                R.string.auto_reply_after_join_group_item_label,
-                                                index + 1
-                                            )
-                                        )
-                                    }
+                                    label = { Text(stringResource(R.string.auto_reply_after_join_group_item_label, index + 1)) }
                                 )
                             }
                         }
@@ -263,9 +191,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature(), IResolveDex {
                             value = intervalInput,
                             onValueChange = { intervalInput = it.filter { c -> c.isDigit() } },
                             modifier = Modifier.fillMaxWidth(),
-                            label = {
-                                Text(stringResource(R.string.auto_reply_after_join_group_interval_label))
-                            }
+                            label = { Text(stringResource(R.string.auto_reply_after_join_group_interval_label)) }
                         )
                     }
                 },
@@ -274,101 +200,60 @@ object AutoReplyAfterJoinGroup : ClickableFeature(), IResolveDex {
                 },
                 confirmButton = {
                     Button(onClick = {
-                        // 保存前兜底应用一次条数
                         applyCount()
-
-                        val intervalMs = intervalInput.toLongOrNull()
-                            ?.coerceIn(0L, MAX_INTERVAL_MS) ?: return@Button
-
+                        val intervalMs = intervalInput.toLongOrNull()?.coerceIn(0L, MAX_INTERVAL_MS) ?: return@Button
                         val finalCount = items.size.coerceIn(1, MAX_REPLY_COUNT)
 
                         WePrefs.putInt(KEY_REPLY_COUNT, finalCount)
                         WePrefs.putLong(KEY_SEND_INTERVAL_MS, intervalMs)
 
                         items.forEachIndexed { index, text ->
-                            WePrefs.putString(
-                                "$KEY_REPLY_ITEM_PREFIX$index",
-                                text.trim().take(MAX_MESSAGE_LENGTH)
-                            )
+                            WePrefs.putString("$KEY_REPLY_ITEM_PREFIX$index", text.trim().take(MAX_MESSAGE_LENGTH))
                         }
-                        // 清理多余旧 key
                         for (i in finalCount until MAX_REPLY_COUNT) {
                             WePrefs.remove("$KEY_REPLY_ITEM_PREFIX$i")
                         }
-
                         onDismiss()
                     }) { Text(stringResource(R.string.dialog_confirm)) }
                 })
         }
     }
 
-    private fun submitReplies(roomId: String, state: WeChatroomSyncState, selfWxId: String) {
-        val key = dedupKey(state)
-        if (!markDedupKey(key)) {
-            WeLogger.d(TAG, "skip duplicate reply room=$roomId key=$key version=${state.memberVersion}")
-            return
-        }
+    private fun submitReplies(roomId: String) {
+        // 轻量级去重，防止极短时间内的多条普通消息并发触发
+        if (!markDedupKey(roomId)) return
 
-        val count = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT)
-            .coerceIn(1, MAX_REPLY_COUNT)
-        val intervalMs = WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS)
-            .coerceIn(0L, MAX_INTERVAL_MS)
+        val count = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT).coerceIn(1, MAX_REPLY_COUNT)
+        val intervalMs = WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS).coerceIn(0L, MAX_INTERVAL_MS)
 
         val messages = (0 until count).mapNotNull { index ->
-            WePrefs.getStringOrDef("$KEY_REPLY_ITEM_PREFIX$index", "")
-                .trim()
-                .takeIf { it.isNotEmpty() }
+            WePrefs.getStringOrDef("$KEY_REPLY_ITEM_PREFIX$index", "").trim().takeIf { it.isNotEmpty() }
         }
 
-        if (messages.isEmpty()) {
-            WeLogger.w(TAG, "no valid reply messages configured, skip room=$roomId")
-            return
-        }
+        if (messages.isEmpty()) return
 
         scope.launch {
             try {
-                if (WeApi.selfWxId != selfWxId) {
-                    WeLogger.d(TAG, "skip stale reply room=$roomId key=$key")
-                    return@launch
-                }
                 messages.forEachIndexed { index, msg ->
                     val sent = WeMessageApi.sendText(roomId, msg)
-                    WeLogger.i(
-                        TAG,
-                        "sent reply[$index/${messages.size - 1}] to room=$roomId " +
-                            "key=$key ok=$sent content=${msg.take(30)}"
-                    )
-                    // 第一条失败即中断
-                    if (!sent && index == 0) {
-                        WeLogger.w(TAG, "first reply failed, abort remaining for room=$roomId key=$key")
-                        return@launch
-                    }
-                    if (index < messages.size - 1 && intervalMs > 0L) {
-                        delay(intervalMs)
-                    }
+                    WeLogger.i(TAG, "sent reply[$index] to room=$roomId ok=$sent")
+                    
+                    if (!sent && index == 0) return@launch
+                    if (index < messages.size - 1 && intervalMs > 0L) delay(intervalMs)
                 }
-                WeLogger.i(TAG, "all replies sent to room=$roomId key=$key count=${messages.size}")
             } catch (e: Exception) {
-                WeLogger.w(TAG, "reply submission failed room=$roomId key=$key", e)
+                WeLogger.w(TAG, "reply submission failed room=$roomId", e)
             }
         }
     }
 
-    private fun observeAccount(selfWxId: String) {
-        if (observedSelfWxId != null && observedSelfWxId != selfWxId) {
-            snapshots.clear()
-            dedupKeys.clear()
-        }
-        observedSelfWxId = selfWxId
-    }
-
-    private fun markDedupKey(key: String): Boolean = synchronized(stateLock) {
-        if (dedupKeys.containsKey(key)) return@synchronized false
+    private fun markDedupKey(roomId: String): Boolean = synchronized(dedupKeys) {
+        if (dedupKeys.containsKey(roomId)) return false
         if (dedupKeys.size >= MAX_DEDUP_KEYS) dedupKeys.entries.iterator().run {
             next()
             remove()
         }
-        dedupKeys[key] = Unit
+        dedupKeys[roomId] = Unit
         true
     }
 
@@ -378,17 +263,4 @@ object AutoReplyAfterJoinGroup : ClickableFeature(), IResolveDex {
     }
 
     private fun newScope() = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-    private val PRIMITIVE_TYPE_NAMES = setOf(
-        "boolean",
-        "byte",
-        "char",
-        "double",
-        "float",
-        "int",
-        "long",
-        "short",
-        "void",
-        "java.lang.String",
-    )
 }
