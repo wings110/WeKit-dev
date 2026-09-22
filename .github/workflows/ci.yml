@@ -33,7 +33,7 @@ permissions:
 
 env:
   # 固定 nightly,避免每天变动导致 Rust 缓存全失效
-  RUST_NIGHTLY: nightly-2025-01-15
+  RUST_NIGHTLY: nightly-2025-09-15
 
 jobs:
   build:
