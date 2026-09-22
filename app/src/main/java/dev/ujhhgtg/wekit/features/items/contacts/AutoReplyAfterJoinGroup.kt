@@ -77,24 +77,21 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 
                 if (!talker.isSupportedChatroomId()) return
 
-                val content = msgInfo.content
-                val type = msgInfo.typeCode
+                val content = msgInfo.content ?: return
                 
-                // 排除普通文本聊天消息 (type == 1)，只拦截系统级数据包
-                if (type == 1) return
+                // 【极致优化 1】：砍掉所有的 type 判断，直接利用 startsWith 瞬间过滤所有正常聊天、图片、语音。
+                // 只要不是 <sysmsg 开头的协议消息，第一微秒直接放行，极大节省 CPU 算力。
+                if (!content.startsWith("<sysmsg")) return
 
                 val selfWxId = WeApi.selfWxId
                 
-                // 【核心优化】：彻底抛弃明文匹配，只抓底层 XML 源码协议！
-                // 只要是系统消息 (<sysmsg)，且包含入群标识，且被操作的对象包含你的微信号
-                val isJoinEvent = content.contains("<sysmsg") && (
-                    (content.contains("addchatroommember") && content.contains(selfWxId)) ||
-                    (content.contains("sysmsgtemplate") && (content.contains(selfWxId) || content.contains("邀请你")))
-                )
+                // 进入这里的必定是底层系统消息，直接抓取协议特征
+                val isJoinEvent = (content.contains("addchatroommember") && content.contains(selfWxId)) ||
+                                  (content.contains("sysmsgtemplate") && (content.contains(selfWxId) || content.contains("邀请你")))
 
                 if (isJoinEvent) {
                     WeLogger.i(TAG, "XML Protocol join event detected in $talker, initiating immediate reply.")
-                    submitReplies(talker, selfWxId)
+                    submitReplies(talker)
                 }
             }
         }))
@@ -173,7 +170,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         }
     }
 
-    private fun submitReplies(roomId: String, selfWxId: String) {
+    private fun submitReplies(roomId: String) {
         if (!markDedupKey(roomId)) return
 
         val count = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT).coerceIn(1, MAX_REPLY_COUNT)
@@ -188,9 +185,8 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         scope.launch {
             try {
                 messages.forEachIndexed { index, msg ->
-                    if (WeApi.selfWxId != selfWxId) return@launch
-                    
-                    // 单次发信，绝不重试，根除刷屏
+                    // 【极致优化 2】：砍掉了冗余的历史包袱账号校验。
+                    // 仅调用最核心的单次发送接口，直接发！
                     WeMessageApi.sendText(roomId, msg)
                     WeLogger.i(TAG, "sent reply[$index] to room=$roomId")
                     
