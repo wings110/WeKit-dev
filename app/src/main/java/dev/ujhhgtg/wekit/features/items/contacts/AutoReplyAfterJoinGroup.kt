@@ -78,24 +78,22 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 if (!talker.isSupportedChatroomId()) return
 
                 val content = msgInfo.content ?: return
-                val selfWxId = WeApi.selfWxId
                 val type = msgInfo.typeCode
                 
-                // 【关键修复】：直接移除 `if (type == 10000)` 的限制
-                // 无论微信把这条消息伪装成什么类型（如 318767153 系统模板），全部拉过来进行文本扫描
-                val isJoinEvent = if (content.contains("<sysmsg")) {
-                    // XML 协议兜底：包含系统消息标识，并且里面有你的微信号或加群字眼
-                    (content.contains("addchatroommember") || content.contains("sysmsgtemplate")) && 
-                    (content.contains(selfWxId) || content.contains("邀请你"))
-                } else {
-                    // 明文极宽泛匹配：只要一句话里同时出现“你”作为受体，并且与建群相关
-                    (content.contains("邀请你") && content.contains("群")) || 
-                    content.contains("你通过扫描") || 
-                    content.contains("你加入了群")
-                }
+                // 排除普通文本聊天消息 (type == 1)，只拦截系统级数据包
+                if (type == 1) return
+
+                val selfWxId = WeApi.selfWxId
+                
+                // 【核心优化】：彻底抛弃明文匹配，只抓底层 XML 源码协议！
+                // 只要是系统消息 (<sysmsg)，且包含入群标识，且被操作的对象包含你的微信号
+                val isJoinEvent = content.contains("<sysmsg") && (
+                    (content.contains("addchatroommember") && content.contains(selfWxId)) ||
+                    (content.contains("sysmsgtemplate") && (content.contains(selfWxId) || content.contains("邀请你")))
+                )
 
                 if (isJoinEvent) {
-                    WeLogger.i(TAG, "Join event detected via raw content scan (type=$type) in$talker, initiating retry engine.")
+                    WeLogger.i(TAG, "XML Protocol join event detected in $talker, initiating immediate reply.")
                     submitReplies(talker, selfWxId)
                 }
             }
@@ -190,24 +188,12 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         scope.launch {
             try {
                 messages.forEachIndexed { index, msg ->
-                    var sent = false
+                    if (WeApi.selfWxId != selfWxId) return@launch
                     
-                    // 【轻量级激进重试】10 次循环，每次间隔 200 毫秒，无视数据库锁
-                    for (attempt in 1..10) {
-                        if (WeApi.selfWxId != selfWxId) return@launch
-                        sent = WeMessageApi.sendText(roomId, msg)
-                        
-                        if (sent) {
-                            WeLogger.i(TAG, "sent reply[$index] to room=$roomId on attempt$attempt")
-                            break
-                        }
-                        delay(200)
-                    }
+                    // 单次发信，绝不重试，根除刷屏
+                    WeMessageApi.sendText(roomId, msg)
+                    WeLogger.i(TAG, "sent reply[$index] to room=$roomId")
                     
-                    if (!sent && index == 0) {
-                        WeLogger.w(TAG, "first reply failed after 10 attempts (200ms interval), aborting remaining for room=$roomId")
-                        return@launch
-                    }
                     if (index < messages.size - 1 && intervalMs > 0L) {
                         delay(intervalMs)
                     }
