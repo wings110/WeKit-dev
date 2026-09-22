@@ -77,7 +77,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 
                 if (!talker.isSupportedChatroomId()) return
 
-                val content = msgInfo.content ?: return
+                val content = msgInfo.content
                 val type = msgInfo.typeCode
                 
                 // 排除普通文本聊天消息 (type == 1)，只拦截系统级数据包
