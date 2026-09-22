@@ -39,6 +39,7 @@ import dev.ujhhgtg.wekit.features.api.core.models.MessageType
 import dev.ujhhgtg.wekit.features.api.net.WeNetSceneApi
 import dev.ujhhgtg.wekit.features.core.ApiFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
+import dev.ujhhgtg.wekit.features.items.chat.FakeVoiceDuration
 import dev.ujhhgtg.wekit.utils.AudioUtils
 import dev.ujhhgtg.wekit.utils.HostInfo
 import dev.ujhhgtg.wekit.utils.WeLogger
@@ -1543,6 +1544,10 @@ object WeMessageApi : ApiFeature(), IResolveDex {
     }
 
     fun sendVoice(toUser: String, path: String, durationMs: Int): Boolean {
+        // 伪装语音时长：若用户在「伪装语音时长」中设置了伪装值，
+        // 则用伪装值覆盖显示时长；音频文件本身完全不动，真实播放长度不变。
+        val effectiveDurationMs = FakeVoiceDuration.applyFakeDuration(durationMs)
+
         var succeeded = runCatching {
             // 准备文件
             val fileName = voiceNameGenMethod.invoke(getReceiverForMethod(voiceNameGenMethod), toUser, "amr_") as? String
@@ -1556,7 +1561,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             if (!copyFileViaVfs(path, destFullPath)) return false
 
             // 设置语音信息
-            val finalDurationMs = durationMs.coerceIn(1, 60_000)
+            val finalDurationMs = effectiveDurationMs.coerceIn(1, 60_000)
             val setVoiceResult = setVoice(fileName, finalDurationMs)
 
             if (!setVoiceResult) {
@@ -1579,7 +1584,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
 
             Path(path).copyTo(Path(fullPath), StandardCopyOption.REPLACE_EXISTING)
 
-            val actualDuration = if (durationMs > 60000) 60000 else durationMs
+            val actualDuration = if (effectiveDurationMs > 60000) 60000 else effectiveDurationMs
 
             setVoice(partialPath, actualDuration)
 

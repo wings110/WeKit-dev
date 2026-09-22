@@ -14,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.activity.TransparentActivity
 import dev.ujhhgtg.wekit.features.api.core.WeMessageApi
+import dev.ujhhgtg.wekit.features.items.chat.FakeVoiceDuration
 import dev.ujhhgtg.wekit.features.items.chat.localizedChatString
 import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
 import dev.ujhhgtg.wekit.ui.content.Button
@@ -82,7 +83,14 @@ fun selectAndSendVoice(context: Context, currentConv: String) {
                         DisposableEffect(tempPath) {
                             onDispose { tempPath.deleteIfExists() }
                         }
-                        var durationInput by remember { mutableStateOf(durationMs.toString()) }
+                        var durationInput by remember {
+                            mutableStateOf(
+                                FakeVoiceDuration.getFakeDurationMs()
+                                    .takeIf { it > 0L }
+                                    ?.toString()
+                                    ?: durationMs.toString()
+                            )
+                        }
                         AlertDialogContent(
                             title = { Text(stringResource(R.string.chat_voice_file_send_title)) },
                             text = {

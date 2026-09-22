@@ -35,17 +35,30 @@ object FakeVoiceDuration : ClickableFeature(), IResolveDex {
             returnType = "long"
         }
     }
-    private const val KEY_DURATION = "fake_voice_duration"
+
+    const val KEY_DURATION = "fake_voice_duration"
+
+    /** 读取当前伪装时长（毫秒）。返回 0 表示未设置、不伪装。 */
+    fun getFakeDurationMs(): Long = WePrefs.getLongOrDef(KEY_DURATION, 0L)
+
+    /**
+     * 对真实时长叠加伪装：若未设置伪装值（<= 0）则原样返回。
+     * 结果会被裁剪到微信接受的合法区间 [1, 60000]。
+     */
+    fun applyFakeDuration(realDurationMs: Int): Int {
+        val fake = getFakeDurationMs()
+        return if (fake > 0L) fake.coerceIn(1L, 60_000L).toInt() else realDurationMs
+    }
 
     override fun onEnable() {
         methodVoiceRecorderGetLength.hookBefore {
-            result = WePrefs.getLongOrDef(KEY_DURATION, 0L)
+            result = getFakeDurationMs()
         }
     }
 
     override fun onClick(context: ComponentActivity) {
         showComposeDialog(context) {
-            var durationInput by remember { mutableStateOf(WePrefs.getLongOrDef(KEY_DURATION, 0).toString()) }
+            var durationInput by remember { mutableStateOf(getFakeDurationMs().toString()) }
             AlertDialogContent(
                 title = { Text(stringResource(R.string.feature_fake_voice_duration_name)) },
                 text = {
