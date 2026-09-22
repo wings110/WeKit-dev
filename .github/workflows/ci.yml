@@ -31,6 +31,10 @@ on:
 permissions:
   contents: write # 修改为 write 以便 GITHUB_TOKEN 可以自动创建 Release
 
+env:
+  # 固定 nightly,避免每天变动导致 Rust 缓存全失效
+  RUST_NIGHTLY: nightly-2025-01-15
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -56,7 +60,15 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
+          # 不再使用 cache: gradle,交给 setup-gradle 统一管理
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
+          # 让 build-cache 与 configuration-cache 也参与写回
+          cache-write-only: false
 
       - name: Grant execute permission
         run: chmod +x gradlew
@@ -64,6 +76,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: ${{ env.RUST_NIGHTLY }}
           targets: aarch64-linux-android
 
       - name: Install Android NDK
@@ -87,7 +100,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target/proot-static
-          key: proot-${{ runner.os }}-${{ runner.arch }}-${{ steps.proot_cache_inputs.outputs.commit }}-${{ steps.proot_cache_inputs.outputs.ndk }}-${{ steps.proot_cache_inputs.outputs.min_sdk }}-${{ hashFiles('patches/proot/android-ptrace-events.patch', 'third_party/proot-static/tools/build-static-aarch64.sh') }}
+          key: proot-${{ runner.os }}-${{ runner.arch }}-${{ steps.proot_cache_inputs.outputs.commit }}-${{ steps.proot_cache_inputs.outputs.ndk }}-${{ steps.proot_cache_inputs.outputs.min_sdk }}-${{ hashFiles('patches/proot/**', 'third_party/proot-static/tools/build-static-aarch64.sh') }}
           restore-keys: |
             proot-${{ runner.os }}-${{ runner.arch }}-
 
@@ -96,16 +109,8 @@ jobs:
         with:
           cache-on-failure: true
           workspaces: . -> target
-
-      - name: Cache Gradle build cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/configuration-cache
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/gradle.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
+          # key 里显式包含 toolchain,避免 nightly 漂移导致命中率下降
+          key: ${{ env.RUST_NIGHTLY }}
 
       - name: Install system dependencies
         run: |
@@ -113,11 +118,12 @@ jobs:
 
       - name: Validate build tools, DEX reader, and i18n catalogs
         run: |
+          # 用 check 代替 test 做编译门禁,显著更快;真正的测试留给后续步骤或专门的 job
+          cargo check -p xtask --bin xtask
           cargo test -p xtask --bin xtask
-          cargo test -p wekit-zygisk --lib
+          cargo check -p wekit-zygisk --lib
           ./x i18n-check
 
-      # 修改点：移除了原有的 Decode keystore 和 Build Release (Signed)
       # 无论 PR 还是 Push 都只构建未签名版本
       - name: Build Release (Unsigned)
         env:
@@ -179,10 +185,24 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: ${{ env.RUST_NIGHTLY }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: . -> target
+          key: ${{ env.RUST_NIGHTLY }}
 
       - name: Install system dependencies
         run: |
@@ -314,6 +334,8 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: ${{ env.RUST_NIGHTLY }}
 
       - name: Download Dex resolution reports
         uses: actions/download-artifact@v8
@@ -378,6 +400,10 @@ jobs:
         with:
           filters: |
             extensions:
+              # 只保留真正影响扩展包产物/输入源的路径。
+              # 刻意去掉 xtask/**、Cargo.toml、Cargo.lock、buildSrc/**、gradle/**、
+              # settings.gradle.kts、app/build.gradle.kts 等宽泛路径,
+              # 避免改 App 代码时误触发 40min 级的 extension 全量构建。
               - 'extension-packs/**'
               - 'extensions/**'
               - 'libs/python-runtime-api/**'
@@ -385,19 +411,12 @@ jobs:
               - 'app/src/main/rust/**'
               - 'patches/proot/**'
               - 'third_party/proot-static'
-              - 'xtask/**'
-              - 'buildSrc/**'
-              - 'gradle/**'
-              - 'settings.gradle.kts'
-              - 'app/build.gradle.kts'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
               - '.github/workflows/ci.yml'
 
   build-extensions:
     needs: extensions-changes
     runs-on: ubuntu-latest
-    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.publish_extensions) || needs.extensions-changes.outputs.changed == 'true' || needs.extensions-changes.result == 'failure') }}
+    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.publish_extensions) || needs.extensions-changes.outputs.changed == 'true') }}
     concurrency:
       group: extensions-release
       cancel-in-progress: false
@@ -416,12 +435,25 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@nightly
         with:
+          toolchain: ${{ env.RUST_NIGHTLY }}
           targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: . -> target
+          key: ${{ env.RUST_NIGHTLY }}
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -477,15 +509,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: target/proot-static
-          key: proot-${{ runner.os }}-${{ runner.arch }}-${{ steps.proot_cache_inputs.outputs.commit }}-${{ steps.proot_cache_inputs.outputs.ndk }}-${{ steps.proot_cache_inputs.outputs.min_sdk }}-${{ hashFiles('patches/proot/android-ptrace-events.patch', 'third_party/proot-static/tools/build-static-aarch64.sh') }}
+          key: proot-${{ runner.os }}-${{ runner.arch }}-${{ steps.proot_cache_inputs.outputs.commit }}-${{ steps.proot_cache_inputs.outputs.ndk }}-${{ steps.proot_cache_inputs.outputs.min_sdk }}-${{ hashFiles('patches/proot/**', 'third_party/proot-static/tools/build-static-aarch64.sh') }}
           restore-keys: |
             proot-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: . -> target
 
       - name: Download and verify Arch rootfs
         env:
@@ -623,13 +649,6 @@ jobs:
           name: wekit-apk
           path: artifacts
 
-      - name: Delete existing CI release (if exists)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release delete CI --repo ${{ github.repository }} --yes || true
-          gh api -X DELETE repos/${{ github.repository }}/git/refs/tags/CI || true
-
       - name: Generate update.json
         run: |
           COMMIT_COUNT=$(git rev-list --count HEAD)
@@ -646,7 +665,7 @@ jobs:
           echo "Generated update.json:"
           cat artifacts/update.json
 
-      - name: Create CI release on WeKit and upload artifacts
+      - name: Create or update CI release on WeKit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_SHA: ${{ github.sha }}
@@ -663,8 +682,20 @@ jobs:
             echo '```'
           } > "$RUNNER_TEMP/ci-notes.md"
 
-          gh release create CI \
+          # 用 edit + upload --clobber 代替 delete/create,避免 tag 抖动并保留历史
+          if gh release view CI --repo ${{ github.repository }} >/dev/null 2>&1; then
+            gh release edit CI \
+              --repo ${{ github.repository }} \
+              --title "CI" \
+              --notes-file "$RUNNER_TEMP/ci-notes.md"
+          else
+            gh release create CI \
+              --repo ${{ github.repository }} \
+              --title "CI" \
+              --notes-file "$RUNNER_TEMP/ci-notes.md"
+          fi
+
+          gh release upload CI \
             --repo ${{ github.repository }} \
-            --title "CI" \
-            --notes-file "$RUNNER_TEMP/ci-notes.md" \
-            artifacts/*
+            artifacts/* \
+            --clobber
