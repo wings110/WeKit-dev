@@ -69,7 +69,6 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
     override fun onEnable() {
         if (!scope.coroutineContext[Job]!!.isActive) scope = newScope()
 
-        // 仅保留最轻量的本地消息入库拦截
         registerUnhook(WeMessageApi.methodMsgInfoStorageInsertMessage.method.hookDirectly(object : HookCallback() {
             override fun afterHookedMethod(param: HookParam) {
                 val msgInfoObj = param.args[0] ?: return
@@ -78,26 +77,26 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 
                 if (!talker.isSupportedChatroomId()) return
 
-                val type = msgInfo.typeCode
                 val content = msgInfo.content ?: return
+                val selfWxId = WeApi.selfWxId
+                val type = msgInfo.typeCode
+                
+                // 【关键修复】：直接移除 `if (type == 10000)` 的限制
+                // 无论微信把这条消息伪装成什么类型（如 318767153 系统模板），全部拉过来进行文本扫描
+                val isJoinEvent = if (content.contains("<sysmsg")) {
+                    // XML 协议兜底：包含系统消息标识，并且里面有你的微信号或加群字眼
+                    (content.contains("addchatroommember") || content.contains("sysmsgtemplate")) && 
+                    (content.contains(selfWxId) || content.contains("邀请你"))
+                } else {
+                    // 明文极宽泛匹配：只要一句话里同时出现“你”作为受体，并且与建群相关
+                    (content.contains("邀请你") && content.contains("群")) || 
+                    content.contains("你通过扫描") || 
+                    content.contains("你加入了群")
+                }
 
-                // 仅拦截系统消息 (10000 为明文，10002 为 XML)
-                if (type == 10000 || type == 10002) {
-                    val selfWxId = WeApi.selfWxId
-                    
-                    // 基于提示词的双重身份锁判定
-                    val isJoinEvent = if (type == 10002 && content.contains("<sysmsg type=\"addchatroommember\">")) {
-                        content.contains(selfWxId)
-                    } else {
-                        (content.contains("邀请你") && content.contains("群聊")) || 
-                        content.contains("你通过扫描") || 
-                        content.contains("你加入了群聊")
-                    }
-
-                    if (isJoinEvent) {
-                        WeLogger.i(TAG, "Join event detected via sysmsg in $talker, initiating retry engine.")
-                        submitReplies(talker, selfWxId)
-                    }
+                if (isJoinEvent) {
+                    WeLogger.i(TAG, "Join event detected via raw content scan (type=$type) in$talker, initiating retry engine.")
+                    submitReplies(talker, selfWxId)
                 }
             }
         }))
@@ -110,23 +109,13 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
 
     override fun onClick(context: ComponentActivity) {
         showComposeDialog(context) {
-            val savedCount = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT)
-                .coerceIn(1, MAX_REPLY_COUNT)
-
+            val savedCount = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT).coerceIn(1, MAX_REPLY_COUNT)
             var countDraft by remember { mutableStateOf(savedCount.toString()) }
-
-            var intervalInput by remember {
-                mutableStateOf(
-                    WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS).toString()
-                )
-            }
+            var intervalInput by remember { mutableStateOf(WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS).toString()) }
 
             val items = remember {
                 List(savedCount) { index ->
-                    WePrefs.getStringOrDef(
-                        "$KEY_REPLY_ITEM_PREFIX$index",
-                        if (index == 0) "大家好，我是新来的，请多关照～" else ""
-                    )
+                    WePrefs.getStringOrDef("$KEY_REPLY_ITEM_PREFIX$index", if (index == 0) "大家好，我是新来的，请多关照～" else "")
                 }.toMutableStateList()
             }
 
@@ -141,13 +130,10 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 title = { Text(stringResource(R.string.feature_auto_reply_after_join_group_name)) },
                 text = {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             TextField(
                                 value = countDraft,
-                                onValueChange = { input -> countDraft = input.filter { it.isDigit() } },
+                                onValueChange = { countDraft = it.filter { c -> c.isDigit() } },
                                 modifier = Modifier.weight(1f),
                                 label = { Text(stringResource(R.string.auto_reply_after_join_group_count_label)) }
                             )
@@ -155,7 +141,6 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                                 Text(stringResource(R.string.dialog_confirm))
                             }
                         }
-
                         items.forEachIndexed { index, value ->
                             key(index) {
                                 TextField(
@@ -166,7 +151,6 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                                 )
                             }
                         }
-
                         TextField(
                             value = intervalInput,
                             onValueChange = { intervalInput = it.filter { c -> c.isDigit() } },
@@ -175,24 +159,16 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                         )
                     }
                 },
-                dismissButton = {
-                    TextButton(onDismiss) { Text(stringResource(R.string.dialog_cancel)) }
-                },
+                dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.dialog_cancel)) } },
                 confirmButton = {
                     Button(onClick = {
                         applyCount()
                         val intervalMs = intervalInput.toLongOrNull()?.coerceIn(0L, MAX_INTERVAL_MS) ?: return@Button
                         val finalCount = items.size.coerceIn(1, MAX_REPLY_COUNT)
-
                         WePrefs.putInt(KEY_REPLY_COUNT, finalCount)
                         WePrefs.putLong(KEY_SEND_INTERVAL_MS, intervalMs)
-
-                        items.forEachIndexed { index, text ->
-                            WePrefs.putString("$KEY_REPLY_ITEM_PREFIX$index", text.trim().take(MAX_MESSAGE_LENGTH))
-                        }
-                        for (i in finalCount until MAX_REPLY_COUNT) {
-                            WePrefs.remove("$KEY_REPLY_ITEM_PREFIX$i")
-                        }
+                        items.forEachIndexed { index, text -> WePrefs.putString("$KEY_REPLY_ITEM_PREFIX$index", text.trim().take(MAX_MESSAGE_LENGTH)) }
+                        for (i in finalCount until MAX_REPLY_COUNT) WePrefs.remove("$KEY_REPLY_ITEM_PREFIX$i")
                         onDismiss()
                     }) { Text(stringResource(R.string.dialog_confirm)) }
                 })
@@ -216,16 +192,15 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 messages.forEachIndexed { index, msg ->
                     var sent = false
                     
-                    // 【轻量级激进重试】10 次循环，每次间隔 200 毫秒
+                    // 【轻量级激进重试】10 次循环，每次间隔 200 毫秒，无视数据库锁
                     for (attempt in 1..10) {
                         if (WeApi.selfWxId != selfWxId) return@launch
                         sent = WeMessageApi.sendText(roomId, msg)
                         
                         if (sent) {
-                            WeLogger.i(TAG, "sent reply[$index] to room=$roomId on attempt $attempt")
+                            WeLogger.i(TAG, "sent reply[$index] to room=$roomId on attempt$attempt")
                             break
                         }
-                        // 撞击失败，延时 200ms 后重试
                         delay(200)
                     }
                     
