@@ -74,22 +74,38 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
             override fun afterHookedMethod(param: HookParam) {
                 val msgInfoObj = param.args[0] ?: return
                 val msgInfo = runCatching { MessageInfo(msgInfoObj) }.getOrNull() ?: return
+                
+                // 【極速攔截 1】: 最低成本的 Int 判斷，直接拋棄普通文字等非系統訊息
+                if (msgInfo.typeCode == 1) return
+                
                 val talker = msgInfo.talker
-
-                if (!talker.isSupportedChatroomId() || msgInfo.typeCode == 1) return
+                // 【極速攔截 2】: 排除非群聊
+                if (!talker.isSupportedChatroomId()) return
 
                 val content = msgInfo.content ?: return
+                // 【極速攔截 3】: O(n) 字串搜尋，排除非 XML 系統訊息
                 if (!content.contains("<sysmsg")) return
 
                 val selfWxId = WeApi.selfWxId
-                val isJoinEvent = when {
-                    content.contains("addchatroommember") -> content.contains(selfWxId)
-                    content.contains("sysmsgtemplate") -> content.contains(selfWxId) || content.contains("邀请你")
-                    else -> false
+                
+                // 【極速攔截 4】: 粗篩 ID，如果整段 XML 根本沒有你的微信 ID，直接中斷
+                if (!content.contains(selfWxId)) return
+
+                // 【精準且極速的事件判斷】: 進入此區塊代表高機率是入群事件
+                val isJoinEvent = if (content.contains("addchatroommember")) {
+                    content.contains("<username><![CDATA[$selfWxId]]></username>") || 
+                    content.contains("<username>$selfWxId</username>")
+                } else if (content.contains("sysmsgtemplate")) {
+                    val inviteeIndex = content.indexOf("name=\"invitee\"")
+                    val isInvitee = inviteeIndex != -1 && content.indexOf(selfWxId, startIndex = inviteeIndex) != -1
+                    val isQrCodeJoin = content.contains("qrcode") && content.contains("<username><![CDATA[$selfWxId]]></username>")
+                    isInvitee || isQrCodeJoin
+                } else {
+                    false
                 }
 
                 if (isJoinEvent) {
-                    WeLogger.i(TAG, "Join event detected room=$talker")
+                    WeLogger.i(TAG, "Instant join event detected room=$talker")
                     submitReplies(talker, selfWxId)
                 }
             }
@@ -195,8 +211,10 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
             try {
                 messages.forEachIndexed { index, msg ->
                     if (WeApi.selfWxId != selfWxId) return@launch
+                    // 第一條訊息會瞬間發出，毫秒級零延遲
                     WeMessageApi.sendText(roomId, msg)
                     WeLogger.i(TAG, "sent reply[$index] to room=$roomId")
+                    // 僅在有多條訊息且間隔 > 0 時，後續訊息才會等待
                     if (index < messages.size - 1 && intervalMs > 0L) delay(intervalMs)
                 }
             } catch (e: Exception) {
