@@ -42,17 +42,14 @@ import java.util.LinkedHashMap
 import java.util.Locale
 
 object AutoReplyAfterJoinGroup : ClickableFeature() {
-
     override val technicalId = "加入群聊自动回复"
     override val nameRes = R.string.feature_auto_reply_after_join_group_name
     override val categoryIds = listOf(FeatureCategoryIds.CONTACTS_GROUPS)
     override val descriptionRes = R.string.feature_auto_reply_after_join_group_description
-
     override val defaultEnabled: Boolean = true
 
     private const val TAG = "AutoReplyAfterJoinGroup"
     private const val MAX_DEDUP_KEYS = 256
-
     private const val KEY_REPLY_COUNT = "auto_reply_after_join_group_count"
     private const val KEY_REPLY_ITEM_PREFIX = "auto_reply_after_join_group_item_"
     private const val KEY_SEND_INTERVAL_MS = "auto_reply_after_join_group_interval_ms"
@@ -61,37 +58,39 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
     private const val MAX_REPLY_COUNT = 20
     private const val DEFAULT_INTERVAL_MS = 100L
     private const val MAX_INTERVAL_MS = 60_000L
-    private const val MAX_MESSAGE_LENGTH = 4_000
+    private const val MAX_MESSAGE_LENGTH = 4000
 
     private val dedupKeys = LinkedHashMap<String, Unit>(MAX_DEDUP_KEYS, 0.75f, true)
+
+    @Volatile private var cachedMessages: List<String> = emptyList()
+    @Volatile private var cachedIntervalMs: Long = DEFAULT_INTERVAL_MS
     private var scope = newScope()
 
     override fun onEnable() {
         if (!scope.coroutineContext[Job]!!.isActive) scope = newScope()
+        refreshCache()
 
         registerUnhook(WeMessageApi.methodMsgInfoStorageInsertMessage.method.hookDirectly(object : HookCallback() {
             override fun afterHookedMethod(param: HookParam) {
                 val msgInfoObj = param.args[0] ?: return
                 val msgInfo = runCatching { MessageInfo(msgInfoObj) }.getOrNull() ?: return
                 val talker = msgInfo.talker
-                
-                if (!talker.isSupportedChatroomId()) return
+
+                if (!talker.isSupportedChatroomId() || msgInfo.typeCode == 1) return
 
                 val content = msgInfo.content ?: return
-                
-                // 【极致优化 1】：砍掉所有的 type 判断，直接利用 startsWith 瞬间过滤所有正常聊天、图片、语音。
-                // 只要不是 <sysmsg 开头的协议消息，第一微秒直接放行，极大节省 CPU 算力。
-                if (!content.startsWith("<sysmsg")) return
+                if (!content.contains("<sysmsg")) return
 
                 val selfWxId = WeApi.selfWxId
-                
-                // 进入这里的必定是底层系统消息，直接抓取协议特征
-                val isJoinEvent = (content.contains("addchatroommember") && content.contains(selfWxId)) ||
-                                  (content.contains("sysmsgtemplate") && (content.contains(selfWxId) || content.contains("邀请你")))
+                val isJoinEvent = when {
+                    content.contains("addchatroommember") -> content.contains(selfWxId)
+                    content.contains("sysmsgtemplate") -> content.contains(selfWxId) || content.contains("邀请你")
+                    else -> false
+                }
 
                 if (isJoinEvent) {
-                    WeLogger.i(TAG, "XML Protocol join event detected in $talker, initiating immediate reply.")
-                    submitReplies(talker)
+                    WeLogger.i(TAG, "Join event detected room=$talker")
+                    submitReplies(talker, selfWxId)
                 }
             }
         }))
@@ -99,7 +98,9 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
 
     override fun onDisable() {
         scope.cancel()
-        dedupKeys.clear()
+        synchronized(dedupKeys) { dedupKeys.clear() }
+        cachedMessages = emptyList()
+        cachedIntervalMs = DEFAULT_INTERVAL_MS
     }
 
     override fun onClick(context: ComponentActivity) {
@@ -160,39 +161,43 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                         applyCount()
                         val intervalMs = intervalInput.toLongOrNull()?.coerceIn(0L, MAX_INTERVAL_MS) ?: return@Button
                         val finalCount = items.size.coerceIn(1, MAX_REPLY_COUNT)
+                        
                         WePrefs.putInt(KEY_REPLY_COUNT, finalCount)
                         WePrefs.putLong(KEY_SEND_INTERVAL_MS, intervalMs)
-                        items.forEachIndexed { index, text -> WePrefs.putString("$KEY_REPLY_ITEM_PREFIX$index", text.trim().take(MAX_MESSAGE_LENGTH)) }
+                        items.forEachIndexed { index, text ->
+                            WePrefs.putString("$KEY_REPLY_ITEM_PREFIX$index", text.trim().take(MAX_MESSAGE_LENGTH))
+                        }
                         for (i in finalCount until MAX_REPLY_COUNT) WePrefs.remove("$KEY_REPLY_ITEM_PREFIX$i")
+                        
+                        refreshCache()
                         onDismiss()
                     }) { Text(stringResource(R.string.dialog_confirm)) }
-                })
+                }
+            )
         }
     }
 
-    private fun submitReplies(roomId: String) {
-        if (!markDedupKey(roomId)) return
-
+    private fun refreshCache() {
         val count = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT).coerceIn(1, MAX_REPLY_COUNT)
-        val intervalMs = WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS).coerceIn(0L, MAX_INTERVAL_MS)
-
-        val messages = (0 until count).mapNotNull { index ->
+        cachedMessages = (0 until count).mapNotNull { index ->
             WePrefs.getStringOrDef("$KEY_REPLY_ITEM_PREFIX$index", "").trim().takeIf { it.isNotEmpty() }
         }
+        cachedIntervalMs = WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS).coerceIn(0L, MAX_INTERVAL_MS)
+    }
 
+    private fun submitReplies(roomId: String, selfWxId: String) {
+        if (!markDedupKey(roomId)) return
+        val messages = cachedMessages
         if (messages.isEmpty()) return
+        val intervalMs = cachedIntervalMs
 
         scope.launch {
             try {
                 messages.forEachIndexed { index, msg ->
-                    // 【极致优化 2】：砍掉了冗余的历史包袱账号校验。
-                    // 仅调用最核心的单次发送接口，直接发！
+                    if (WeApi.selfWxId != selfWxId) return@launch
                     WeMessageApi.sendText(roomId, msg)
                     WeLogger.i(TAG, "sent reply[$index] to room=$roomId")
-                    
-                    if (index < messages.size - 1 && intervalMs > 0L) {
-                        delay(intervalMs)
-                    }
+                    if (index < messages.size - 1 && intervalMs > 0L) delay(intervalMs)
                 }
             } catch (e: Exception) {
                 WeLogger.w(TAG, "reply submission failed room=$roomId", e)
@@ -202,10 +207,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
 
     private fun markDedupKey(roomId: String): Boolean = synchronized(dedupKeys) {
         if (dedupKeys.containsKey(roomId)) return false
-        if (dedupKeys.size >= MAX_DEDUP_KEYS) dedupKeys.entries.iterator().run {
-            next()
-            remove()
-        }
+        if (dedupKeys.size >= MAX_DEDUP_KEYS) dedupKeys.entries.iterator().run { next(); remove() }
         dedupKeys[roomId] = Unit
         true
     }
