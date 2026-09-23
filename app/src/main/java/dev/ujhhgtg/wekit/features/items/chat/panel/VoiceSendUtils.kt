@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +23,7 @@ import dev.ujhhgtg.wekit.utils.MediaFileTypeDetector
 import dev.ujhhgtg.wekit.utils.android.showToast
 import dev.ujhhgtg.wekit.utils.android.showToastSuspend
 import dev.ujhhgtg.wekit.utils.coerceToInt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,9 +79,6 @@ fun selectAndSendVoice(context: Context, currentConv: String) {
                 withContext(Dispatchers.Main) {
                     finish()
                     showComposeDialog(context) {
-                        DisposableEffect(tempPath) {
-                            onDispose { tempPath.deleteIfExists() }
-                        }
                         var durationInput by remember { mutableStateOf(durationMs.toString()) }
                         AlertDialogContent(
                             title = { Text(stringResource(R.string.chat_voice_file_send_title)) },
@@ -105,43 +102,57 @@ fun selectAndSendVoice(context: Context, currentConv: String) {
                                         return@Button
                                     }
 
-                                    val tempSilkPath = PanelPaths.panelCacheDir / "picked-${UUID.randomUUID()}.silk"
-                                    val success = try {
-                                        if (isSilk) {
-                                            showToast(localizedChatString(R.string.chat_voice_file_sending_silk))
-                                            WeMessageApi.sendVoice(
-                                                currentConv,
-                                                tempPath.absolutePathString(),
-                                                durMs.coerceToInt()
-                                            )
-                                        } else {
-                                            showToast(localizedChatString(R.string.chat_voice_file_converting_silk))
-                                            if (AudioUtils.anyToSilk(
-                                                    tempPath.absolutePathString(),
-                                                    tempSilkPath.absolutePathString(),
-                                                )
-                                            ) {
+                                    // 立即关闭对话框，避免阻塞 UI。
+                                    onDismiss()
+
+                                    // 关键：SILK 转换是 CPU 密集型操作，必须放在后台线程执行，
+                                    // 否则会阻塞主线程 5 秒以上，触发 ANR 导致微信重启。
+                                    CoroutineScope(Dispatchers.IO).launch {
+                                        val tempSilkPath = PanelPaths.panelCacheDir / "picked-${UUID.randomUUID()}.silk"
+                                        val success = try {
+                                            if (isSilk) {
+                                                withContext(Dispatchers.Main) {
+                                                    showToast(localizedChatString(R.string.chat_voice_file_sending_silk))
+                                                }
                                                 WeMessageApi.sendVoice(
                                                     currentConv,
-                                                    tempSilkPath.absolutePathString(),
-                                                    durMs.coerceToInt(),
+                                                    tempPath.absolutePathString(),
+                                                    durMs.coerceToInt()
                                                 )
                                             } else {
-                                                showToast(localizedChatString(R.string.chat_voice_file_conversion_failed))
-                                                false
+                                                withContext(Dispatchers.Main) {
+                                                    showToast(localizedChatString(R.string.chat_voice_file_converting_silk))
+                                                }
+                                                if (AudioUtils.anyToSilk(
+                                                        tempPath.absolutePathString(),
+                                                        tempSilkPath.absolutePathString(),
+                                                    )
+                                                ) {
+                                                    WeMessageApi.sendVoice(
+                                                        currentConv,
+                                                        tempSilkPath.absolutePathString(),
+                                                        durMs.coerceToInt(),
+                                                    )
+                                                } else {
+                                                    withContext(Dispatchers.Main) {
+                                                        showToast(localizedChatString(R.string.chat_voice_file_conversion_failed))
+                                                    }
+                                                    false
+                                                }
                                             }
+                                        } finally {
+                                            tempSilkPath.deleteIfExists()
+                                            tempPath.deleteIfExists()
                                         }
-                                    } finally {
-                                        tempSilkPath.deleteIfExists()
-                                        tempPath.deleteIfExists()
+                                        withContext(Dispatchers.Main) {
+                                            showToast(
+                                                localizedChatString(
+                                                    if (success) R.string.chat_voice_file_send_success
+                                                    else R.string.chat_voice_file_send_failed,
+                                                ),
+                                            )
+                                        }
                                     }
-                                    showToast(
-                                        localizedChatString(
-                                            if (success) R.string.chat_voice_file_send_success
-                                            else R.string.chat_voice_file_send_failed,
-                                        ),
-                                    )
-                                    onDismiss()
                                 }) { Text(stringResource(R.string.dialog_confirm)) }
                             })
                     }
