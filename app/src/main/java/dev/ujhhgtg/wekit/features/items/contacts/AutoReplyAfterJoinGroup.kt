@@ -74,63 +74,30 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
             override fun afterHookedMethod(param: HookParam) {
                 val msgInfoObj = param.args[0] ?: return
                 val msgInfo = runCatching { MessageInfo(msgInfoObj) }.getOrNull() ?: return
-
-                // 【極速攔截 1】最低成本 Int 判斷：普通文字訊息直接丟棄
+                
                 if (msgInfo.typeCode == 1) return
-
+                
                 val talker = msgInfo.talker
-                // 【極速攔截 2】排除非群聊
                 if (!talker.isSupportedChatroomId()) return
 
                 val content = msgInfo.content ?: return
-                // 【極速攔截 3】O(n) 字串搜尋，排除非 XML 系統訊息
-                if (!content.contains("<sysmsg")) return
-
-                // 【極速攔截 4】快速排除：整段 XML 完全不含入群關鍵字
-                val hasAddMember = content.contains("addchatroommember")
-                val hasSysTemplate = content.contains("sysmsgtemplate")
-                if (!hasAddMember && !hasSysTemplate) return
+                if (!content.contains("<sysmsg") || !content.contains(WeApi.selfWxId)) return
 
                 val selfWxId = WeApi.selfWxId
-
-                // 【關鍵修復】不再因為 selfWxId 未就緒而誤判為非入群事件
-                //  - selfWxId 為空時：放寬匹配（僅靠關鍵字/中文兜底）
-                //  - selfWxId 非空時：做精確匹配，避免誤觸發
-                val isJoinEvent = when {
-                    hasAddMember -> {
-                        if (selfWxId.isEmpty()) {
-                            true // 無法精確校驗，暫且放行（去重機制會防止重複）
-                        } else {
-                            content.contains("<username><![CDATA[$selfWxId]]></username>") ||
-                                content.contains("<username>$selfWxId</username>") ||
-                                content.contains(selfWxId)
-                        }
-                    }
-
-                    hasSysTemplate -> {
-                        if (selfWxId.isEmpty()) {
-                            // selfWxId 未就緒：靠中文關鍵字兜底
-                            content.contains("邀请你") ||
-                                content.contains("加入了群聊") ||
-                                content.contains("加入群聊")
-                        } else {
-                            val inviteeIndex = content.indexOf("name=\"invitee\"")
-                            val isInvitee = inviteeIndex != -1 &&
-                                content.indexOf(selfWxId, startIndex = inviteeIndex) != -1
-                            val isQrCodeJoin = content.contains("qrcode") &&
-                                (content.contains("<username><![CDATA[$selfWxId]]></username>") ||
-                                    content.contains("<username>$selfWxId</username>"))
-                            isInvitee || isQrCodeJoin ||
-                                content.contains("邀请你") ||
-                                content.contains("加入了群聊")
-                        }
-                    }
-
-                    else -> false
+                val isJoinEvent = if (content.contains("addchatroommember")) {
+                    content.contains("<username><![CDATA[$selfWxId]]></username>") || 
+                    content.contains("<username>$selfWxId</username>")
+                } else if (content.contains("sysmsgtemplate")) {
+                    val inviteeIndex = content.indexOf("name=\"invitee\"")
+                    val isInvitee = inviteeIndex != -1 && content.indexOf(selfWxId, startIndex = inviteeIndex) != -1
+                    val isQrCodeJoin = content.contains("qrcode") && content.contains("<username><![CDATA[$selfWxId]]></username>")
+                    isInvitee || isQrCodeJoin
+                } else {
+                    false
                 }
 
                 if (isJoinEvent) {
-                    WeLogger.i(TAG, "Join event detected room=$talker selfWxId=$selfWxId")
+                    WeLogger.i(TAG, "Instant join event detected room=$talker")
                     submitReplies(talker, selfWxId)
                 }
             }
@@ -148,16 +115,11 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         showComposeDialog(context) {
             val savedCount = WePrefs.getIntOrDef(KEY_REPLY_COUNT, DEFAULT_REPLY_COUNT).coerceIn(1, MAX_REPLY_COUNT)
             var countDraft by remember { mutableStateOf(savedCount.toString()) }
-            var intervalInput by remember {
-                mutableStateOf(WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS).toString())
-            }
+            var intervalInput by remember { mutableStateOf(WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS).toString()) }
 
             val items = remember {
                 List(savedCount) { index ->
-                    WePrefs.getStringOrDef(
-                        "$KEY_REPLY_ITEM_PREFIX$index",
-                        if (index == 0) "大家好，我是新来的，请多关照～" else ""
-                    )
+                    WePrefs.getStringOrDef("$KEY_REPLY_ITEM_PREFIX$index", if (index == 0) "大家好，我是新来的，请多关照～" else "")
                 }.toMutableStateList()
             }
 
@@ -172,10 +134,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 title = { Text(stringResource(R.string.feature_auto_reply_after_join_group_name)) },
                 text = {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             TextField(
                                 value = countDraft,
                                 onValueChange = { countDraft = it.filter { c -> c.isDigit() } },
@@ -192,9 +151,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                                     value = value,
                                     onValueChange = { items[index] = it },
                                     modifier = Modifier.fillMaxWidth(),
-                                    label = {
-                                        Text(stringResource(R.string.auto_reply_after_join_group_item_label, index + 1))
-                                    }
+                                    label = { Text(stringResource(R.string.auto_reply_after_join_group_item_label, index + 1)) }
                                 )
                             }
                         }
@@ -212,14 +169,14 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                         applyCount()
                         val intervalMs = intervalInput.toLongOrNull()?.coerceIn(0L, MAX_INTERVAL_MS) ?: return@Button
                         val finalCount = items.size.coerceIn(1, MAX_REPLY_COUNT)
-
+                        
                         WePrefs.putInt(KEY_REPLY_COUNT, finalCount)
                         WePrefs.putLong(KEY_SEND_INTERVAL_MS, intervalMs)
                         items.forEachIndexed { index, text ->
                             WePrefs.putString("$KEY_REPLY_ITEM_PREFIX$index", text.trim().take(MAX_MESSAGE_LENGTH))
                         }
                         for (i in finalCount until MAX_REPLY_COUNT) WePrefs.remove("$KEY_REPLY_ITEM_PREFIX$i")
-
+                        
                         refreshCache()
                         onDismiss()
                     }) { Text(stringResource(R.string.dialog_confirm)) }
@@ -233,8 +190,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         cachedMessages = (0 until count).mapNotNull { index ->
             WePrefs.getStringOrDef("$KEY_REPLY_ITEM_PREFIX$index", "").trim().takeIf { it.isNotEmpty() }
         }
-        cachedIntervalMs = WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS)
-            .coerceIn(0L, MAX_INTERVAL_MS)
+        cachedIntervalMs = WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS).coerceIn(0L, MAX_INTERVAL_MS)
     }
 
     private fun submitReplies(roomId: String, selfWxId: String) {
@@ -246,8 +202,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         scope.launch {
             try {
                 messages.forEachIndexed { index, msg ->
-                    // selfWxId 若為空字符串，這裡的校驗會被跳過（不影響發送）
-                    if (selfWxId.isNotEmpty() && WeApi.selfWxId != selfWxId) return@launch
+                    if (WeApi.selfWxId != selfWxId) return@launch
                     WeMessageApi.sendText(roomId, msg)
                     WeLogger.i(TAG, "sent reply[$index] to room=$roomId")
                     if (index < messages.size - 1 && intervalMs > 0L) delay(intervalMs)
