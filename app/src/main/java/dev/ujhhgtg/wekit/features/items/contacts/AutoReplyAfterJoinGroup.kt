@@ -81,24 +81,15 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 if (!talker.isSupportedChatroomId()) return
 
                 val content = msgInfo.content ?: return
-                if (!content.contains("<sysmsg") || !content.contains(WeApi.selfWxId)) return
+                if (!content.contains("<sysmsg")) return
 
-                val selfWxId = WeApi.selfWxId
-                val isJoinEvent = if (content.contains("addchatroommember")) {
-                    content.contains("<username><![CDATA[$selfWxId]]></username>") || 
-                    content.contains("<username>$selfWxId</username>")
-                } else if (content.contains("sysmsgtemplate")) {
-                    val inviteeIndex = content.indexOf("name=\"invitee\"")
-                    val isInvitee = inviteeIndex != -1 && content.indexOf(selfWxId, startIndex = inviteeIndex) != -1
-                    val isQrCodeJoin = content.contains("qrcode") && content.contains("<username><![CDATA[$selfWxId]]></username>")
-                    isInvitee || isQrCodeJoin
-                } else {
-                    false
-                }
+                val isJoinEvent = content.contains("邀请你") || 
+                                  content.contains("你加入了群聊") || 
+                                  content.contains("你通过扫描")
 
                 if (isJoinEvent) {
                     WeLogger.i(TAG, "Instant join event detected room=$talker")
-                    submitReplies(talker, selfWxId)
+                    submitReplies(talker)
                 }
             }
         }))
@@ -193,7 +184,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         cachedIntervalMs = WePrefs.getLongOrDef(KEY_SEND_INTERVAL_MS, DEFAULT_INTERVAL_MS).coerceIn(0L, MAX_INTERVAL_MS)
     }
 
-    private fun submitReplies(roomId: String, selfWxId: String) {
+    private fun submitReplies(roomId: String) {
         if (!markDedupKey(roomId)) return
         val messages = cachedMessages
         if (messages.isEmpty()) return
@@ -202,7 +193,6 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         scope.launch {
             try {
                 messages.forEachIndexed { index, msg ->
-                    if (WeApi.selfWxId != selfWxId) return@launch
                     WeMessageApi.sendText(roomId, msg)
                     WeLogger.i(TAG, "sent reply[$index] to room=$roomId")
                     if (index < messages.size - 1 && intervalMs > 0L) delay(intervalMs)
