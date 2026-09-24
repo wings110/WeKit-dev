@@ -64,11 +64,6 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: false
-          gradle-home-cache-cleanup: true
-          # 让 build-cache 与 configuration-cache 也参与写回
-          cache-write-only: false
 
       - name: Grant execute permission
         run: chmod +x gradlew
@@ -188,9 +183,6 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: false
-          gradle-home-cache-cleanup: true
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@nightly
@@ -234,7 +226,7 @@ jobs:
           ./x dex-test-ci sources \
             --doc docs/getting-started.md \
             --output "$RUNNER_TEMP/wekit-dex-test-sources.json"
-          test "$(jq '.sources | length' "$RUNNER_TEMP/wekit-dex-test-sources.json")" -gt 0
+          test "$(jq '.sources \vert{} length' "$RUNNER_TEMP/wekit-dex-test-sources.json")" -gt 0
 
       - name: Download supported WeChat APKs
         id: apks
@@ -323,7 +315,7 @@ jobs:
   release-dex-test:
     needs: dex-test
     runs-on: ubuntu-latest
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.dex-test.outputs.reports-available == 'true' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.dex-test.outputs.reports-available == 'true' }}
     permissions:
       contents: write
     steps:
@@ -438,9 +430,6 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: false
-          gradle-home-cache-cleanup: true
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@nightly
@@ -597,7 +586,7 @@ jobs:
           shopt -s nullglob
           pack_assets=()
           for asset in dist/extensions/*; do
-            [[ "$asset" == dist/extensions/manifest.json ]] || pack_assets+=("$asset")
+            [[ "$asset" == dist/extensions/manifest.json ]] \vert{}\vert{} pack_assets+=("$asset")
           done
           (( ${#pack_assets[@]} > 0 ))
           gh release upload Extensions --repo ${{ github.repository }} \
@@ -613,7 +602,7 @@ jobs:
           shopt -s nullglob
           current_files=(dist/extensions/*)
           (( ${#current_files[@]} > 0 ))
-          published_assets=$(gh release view Extensions --repo ${{ github.repository }} --json assets --jq '.assets[].name')
+          published_assets=$(gh release view Extensions --repo${{ github.repository }} --json assets --jq '.assets[].name')
 
           while IFS= read -r published_asset; do
             [[ -z "$published_asset" ]] && continue
