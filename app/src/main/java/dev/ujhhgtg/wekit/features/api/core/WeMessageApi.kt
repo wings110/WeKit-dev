@@ -190,11 +190,14 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             }
         }
     }
-    private val classImportMultiVideo by dexClass {
-        matcher {
-            usingEqStrings("MicroMsg.GetVideoMetadata", "get video file name, dataString ")
-        }
+private val classImportMultiVideo by dexClass {
+    matcher {
+        // 放弃包名限制，直接搜字符串。因为你在 8.0.79 确实搜到了这个字符串
+        usingStrings("MicroMsg.ImportMultiVideo")
+        // 这个类是为了发视频，且你代码里强转为了 Thread，所以它必须是一个 Thread 或 Runnable
+        superClass("java.lang.Thread") 
     }
+}
     private val classAppMessage by dexClass {
         matcher {
             usingEqStrings("MicroMsg.AppMessage", "parse amessage xml failed")
