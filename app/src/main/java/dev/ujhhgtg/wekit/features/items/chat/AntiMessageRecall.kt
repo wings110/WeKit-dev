@@ -385,7 +385,7 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
     // own coordinates. The per-frame cost is two matrix walks over preallocated arrays plus a
     // couple of float compares; the write only happens on an actual change, and the DFS
     // re-anchor only runs when the current anchor view went away.
-    private fun positionRecallBadge(row: View, badge: RecallBadge) {
+private fun positionRecallBadge(row: View, badge: RecallBadge) {
         if (!row.isAttachedToWindow || row.width == 0) return
         var anchor = badge.anchor
         if (!anchor.isAttachedToWindow || anchor.width == 0) {
@@ -404,39 +404,53 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         val anchorTop = badge.anchorLocation[1] - badge.rowLocation[1]
         val anchorBottom = anchorTop + anchor.height
 
-        // 動態計算氣泡及附屬控件的有效邊界，避開語音紅點、轉文字按鈕或發送失敗圖標
         var effectiveLeft = anchorLeft
         var effectiveRight = anchorRight
-        val anchorCenter = (anchorLeft + anchorRight) / 2
 
-        (row as? ViewGroup)?.let { rowGroup ->
-            val childLoc = IntArray(2)
-            for (i in 0 until rowGroup.childCount) {
-                val child = rowGroup.getChildAt(i)
-                if (child === badgeView || !child.isVisible || child.width == 0 || child.alpha == 0f) continue
+        // 遞迴尋找與氣泡同一水平線上的所有深層組件，計算出真實的最大邊界
+        fun traverse(v: View) {
+            if (v === badgeView || !v.isVisible || v.width == 0 || v.alpha == 0f) return
+            
+            // 過濾掉寬度幾乎佔滿整行的結構性容器，避免邊界被無限放大
+            if (v.width >= row.width * 0.9) {
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) traverse(v.getChildAt(i))
+                }
+                return
+            }
 
-                child.getLocationOnScreen(childLoc)
-                val cLeft = childLoc[0] - badge.rowLocation[0]
-                val cRight = cLeft + child.width
-                val cTop = childLoc[1] - badge.rowLocation[1]
-                val cBottom = cTop + child.height
-
-                // 如果控件在垂直方向上與氣泡有重疊
-                if (cTop < anchorBottom && cBottom > anchorTop) {
-                    if (badge.isSelfSender) {
-                        // 己方消息：排除右側頭像，包含氣泡左側的任何控件
-                        if (cRight < anchorCenter) {
-                            effectiveLeft = minOf(effectiveLeft, cLeft)
-                        }
-                    } else {
-                        // 對方消息：排除左側頭像，包含氣泡右側的任何控件
-                        if (cLeft > anchorCenter) {
-                            effectiveRight = maxOf(effectiveRight, cRight)
-                        }
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            val vLeft = loc[0] - badge.rowLocation[0]
+            val vRight = vLeft + v.width
+            val vTop = loc[1] - badge.rowLocation[1]
+            val vBottom = vTop + v.height
+            val vCenterY = (vTop + vBottom) / 2
+            
+            // 判定條件：該組件的垂直中心點在氣泡的頂部與底部之間
+            if (vCenterY in anchorTop..anchorBottom && v !== anchor) {
+                if (badge.isSelfSender) {
+                    // 己方消息：排除右側頭像，尋找氣泡左側的附加控件（如發送失敗圖標）
+                    if (vRight <= anchorRight - (anchor.width / 2)) {
+                        effectiveLeft = minOf(effectiveLeft, vLeft)
+                    }
+                } else {
+                    // 對方消息：排除左側頭像，尋找氣泡右側的附加控件（如語音紅點、轉文字按鈕）
+                    if (vLeft >= anchorLeft + (anchor.width / 2)) {
+                        effectiveRight = maxOf(effectiveRight, vRight)
                     }
                 }
             }
+
+            // 繼續向下遞迴
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    traverse(v.getChildAt(i))
+                }
+            }
         }
+        
+        traverse(row)
 
         val gap = BADGE_GAP_DP.dpToPx(row.context).toFloat()
         val rowRightLimit = (row.width - badgeWidth).toFloat()
