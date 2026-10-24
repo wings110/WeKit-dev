@@ -12,9 +12,21 @@ import android.widget.ImageView
 import android.widget.RelativeLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,7 +34,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.toColorInt
 import androidx.core.view.isVisible
 import dev.ujhhgtg.reflekt.reflekt
@@ -40,7 +54,6 @@ import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.preferences.WePrefs
 import dev.ujhhgtg.wekit.preferences.WePrefs.Companion.prefOption
-import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
 import dev.ujhhgtg.wekit.ui.content.TextButton
 import dev.ujhhgtg.wekit.ui.content.m3.BaseWidget
 import dev.ujhhgtg.wekit.ui.content.m3.DropDownMenuWidget
@@ -388,17 +401,55 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         anchor.getLocationOnScreen(badge.anchorLocation)
         val anchorLeft = badge.anchorLocation[0] - badge.rowLocation[0]
         val anchorRight = anchorLeft + anchor.width
-        val anchorBottom = badge.anchorLocation[1] - badge.rowLocation[1] + anchor.height
+        val anchorTop = badge.anchorLocation[1] - badge.rowLocation[1]
+        val anchorBottom = anchorTop + anchor.height
+
+        // 動態計算氣泡及附屬控件的有效邊界，避開語音紅點、轉文字按鈕或發送失敗圖標
+        var effectiveLeft = anchorLeft
+        var effectiveRight = anchorRight
+        val anchorCenter = (anchorLeft + anchorRight) / 2
+
+        (row as? ViewGroup)?.let { rowGroup ->
+            val childLoc = IntArray(2)
+            for (i in 0 until rowGroup.childCount) {
+                val child = rowGroup.getChildAt(i)
+                if (child === badgeView || !child.isVisible || child.width == 0 || child.alpha == 0f) continue
+
+                child.getLocationOnScreen(childLoc)
+                val cLeft = childLoc[0] - badge.rowLocation[0]
+                val cRight = cLeft + child.width
+                val cTop = childLoc[1] - badge.rowLocation[1]
+                val cBottom = cTop + child.height
+
+                // 如果控件在垂直方向上與氣泡有重疊
+                if (cTop < anchorBottom && cBottom > anchorTop) {
+                    if (badge.isSelfSender) {
+                        // 己方消息：排除右側頭像，包含氣泡左側的任何控件
+                        if (cRight < anchorCenter) {
+                            effectiveLeft = minOf(effectiveLeft, cLeft)
+                        }
+                    } else {
+                        // 對方消息：排除左側頭像，包含氣泡右側的任何控件
+                        if (cLeft > anchorCenter) {
+                            effectiveRight = maxOf(effectiveRight, cRight)
+                        }
+                    }
+                }
+            }
+        }
+
         val gap = BADGE_GAP_DP.dpToPx(row.context).toFloat()
         val rowRightLimit = (row.width - badgeWidth).toFloat()
+        
         val targetX = if (badge.isSelfSender) {
-            (anchorLeft - gap - badgeWidth).coerceIn(0f, rowRightLimit)
+            (effectiveLeft - gap - badgeWidth).coerceIn(0f, rowRightLimit)
         } else {
-            (anchorRight + gap).coerceIn(0f, rowRightLimit)
+            (effectiveRight + gap).coerceIn(0f, rowRightLimit)
         }
         val targetY = (anchorBottom - badgeHeight)
             .toFloat()
             .coerceIn(0f, (row.height - badgeHeight).toFloat())
+            
         if (badgeView.translationX != targetX || badgeView.translationY != targetY) {
             badgeView.translationX = targetX
             badgeView.translationY = targetY
@@ -551,9 +602,32 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
             var badgeTypeInput by remember { mutableStateOf(badgeType) }
             var migrationState by remember { mutableStateOf<MigrationState>(MigrationState.Idle) }
 
-            AlertDialogContent(
-                    title = { Text(stringResource(R.string.feature_anti_message_recall_name)) },
-                    text = {
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        stringResource(R.string.feature_anti_message_recall_name),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                    HorizontalDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 400.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         SegmentedColumn(contentPadding = PaddingValues(0.dp)) {
                             item {
                                 SwitchWidget(
@@ -623,11 +697,15 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
                                 )
                             }
                         }
-                    },
-                    dismissButton = {
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
                         TextButton(onDismiss) { Text(stringResource(R.string.dialog_close)) }
-                    },
-            )
+                    }
+                }
+            }
         }
     }
 }
