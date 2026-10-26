@@ -1,22 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - '**/*.txt'
-      - '.editorconfig'
-      - '.gitignore'
-      - '.idea/**'
-  pull_request:
-    branches:
-      - master
-    paths-ignore:
-      - '**/*.txt'
-      - '.editorconfig'
-      - '.gitignore'
-      - '.idea/**'
+
   workflow_dispatch:
     inputs:
       publish_extensions:
