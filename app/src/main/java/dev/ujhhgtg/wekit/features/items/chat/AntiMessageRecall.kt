@@ -411,46 +411,56 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
         var effectiveLeft = anchorLeft
         var effectiveRight = anchorRight
 
-        // 2. 递归寻找与徽标实际 Y 轴坐标有重叠的深层组件，计算真实边界
+        // 预先收集所有的祖先容器，避免将外层布局容器的边界误认为是附加控件
+        val ancestors = mutableSetOf<View>()
+        var p = anchor.parent
+        while (p != null && p is View) {
+            ancestors.add(p as View)
+            p = p.parent
+        }
+
+        // 2. 递归寻找与徽标实际 Y 轴坐标有重叠的深层组件
         fun traverse(v: View) {
             if (v === badgeView || !v.isVisible || v.width == 0 || v.alpha == 0f) return
             
-            // 过滤掉宽度几乎占满整行的结构性容器，避免边界被无限放大
-            if (v.width >= row.width * 0.9) {
-                if (v is ViewGroup) {
-                    for (i in 0 until v.childCount) traverse(v.getChildAt(i))
+            val isAnchor = (v === anchor)
+            val isAncestor = ancestors.contains(v)
+            
+            // 核心修复：只检测具有实质显示内容的控件（图标、文本、进度条）
+            // 完美忽略微信用于占位、挤压排版的透明 View 或 Space
+            val isContentNode = v is android.widget.ImageView || 
+                                v is android.widget.TextView || 
+                                v is android.widget.ProgressBar
+
+            if (isContentNode && !isAnchor && !isAncestor) {
+                val loc = IntArray(2)
+                v.getLocationOnScreen(loc)
+                val vLeft = loc[0] - badge.rowLocation[0]
+                val vRight = vLeft + v.width
+                val vTop = loc[1] - badge.rowLocation[1]
+                val vBottom = vTop + v.height
+                
+                val badgeTop = targetY
+                val badgeBottom = targetY + badgeHeight
+                val intersectsVertically = (vTop < badgeBottom) && (vBottom > badgeTop)
+                
+                if (intersectsVertically) {
+                    if (badge.isSelfSender) {
+                        // 己方消息：寻找气泡左侧的附加控件
+                        if (vRight <= anchorRight - (anchor.width / 4)) {
+                            effectiveLeft = minOf(effectiveLeft, vLeft)
+                        }
+                    } else {
+                        // 对方消息：寻找气泡右侧的附加控件
+                        if (vLeft >= anchorLeft + (anchor.width / 4)) {
+                            effectiveRight = maxOf(effectiveRight, vRight)
+                        }
+                    }
                 }
-                return
             }
 
-            val loc = IntArray(2)
-            v.getLocationOnScreen(loc)
-            val vLeft = loc[0] - badge.rowLocation[0]
-            val vRight = vLeft + v.width
-            val vTop = loc[1] - badge.rowLocation[1]
-            val vBottom = vTop + v.height
-            
-            // 判定条件：该组件在垂直方向上，与徽标即将放置的位置 (targetY 到 targetY+badgeHeight) 有交集
-            val badgeTop = targetY
-            val badgeBottom = targetY + badgeHeight
-            val intersectsVertically = (vTop < badgeBottom) && (vBottom > badgeTop)
-            
-            if (intersectsVertically && v !== anchor) {
-                if (badge.isSelfSender) {
-                    // 己方消息：寻找气泡左侧的附加控件
-                    if (vRight <= anchorRight - (anchor.width / 2)) {
-                        effectiveLeft = minOf(effectiveLeft, vLeft)
-                    }
-                } else {
-                    // 对方消息：寻找气泡右侧的附加控件
-                    if (vLeft >= anchorLeft + (anchor.width / 2)) {
-                        effectiveRight = maxOf(effectiveRight, vRight)
-                    }
-                }
-            }
-
-            // 继续向下递归
-            if (v is ViewGroup) {
+            // 只要不是 anchor，无论它是容器还是内容，都继续向下遍历它的子节点
+            if (!isAnchor && v is ViewGroup) {
                 for (i in 0 until v.childCount) {
                     traverse(v.getChildAt(i))
                 }
@@ -467,14 +477,12 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
         } else {
             (effectiveRight + gap).coerceIn(0f, rowRightLimit)
         }
-        // targetY 已经在前面基于居中逻辑算好了
             
         if (badgeView.translationX != targetX || badgeView.translationY != targetY) {
             badgeView.translationX = targetX
             badgeView.translationY = targetY
         }
     }
-
     // Same icon style as SwipeMessageOperations' swipe action icons: a tinted vector glyph on a
     // circular backdrop, in red to mark the message as deleted.
     @SuppressLint("AppCompatCustomView")
