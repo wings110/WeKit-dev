@@ -385,7 +385,7 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
     // own coordinates. The per-frame cost is two matrix walks over preallocated arrays plus a
     // couple of float compares; the write only happens on an actual change, and the DFS
     // re-anchor only runs when the current anchor view went away.
-private fun positionRecallBadge(row: View, badge: RecallBadge) {
+    private fun positionRecallBadge(row: View, badge: RecallBadge) {
         if (!row.isAttachedToWindow || row.width == 0) return
         var anchor = badge.anchor
         if (!anchor.isAttachedToWindow || anchor.width == 0) {
@@ -404,18 +404,19 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
         val anchorTop = badge.anchorLocation[1] - badge.rowLocation[1]
         val anchorBottom = anchorTop + anchor.height
 
-        // 1. 改为垂直居中：计算居中时的目标 Y 坐标
+        // 1. 垂直居中目标 Y 坐标
         val anchorCenterY = anchorTop + anchor.height / 2f
         val targetY = (anchorCenterY - badgeHeight / 2f).coerceIn(0f, (row.height - badgeHeight).toFloat())
 
         var effectiveLeft = anchorLeft
         var effectiveRight = anchorRight
 
-        // 预先收集所有的祖先容器，避免将外层布局容器的边界误认为是附加控件
+        // 预先收集所有的祖先容器，避免将外层布局容器误认为附加控件
         val ancestors = mutableSetOf<View>()
         var p = anchor.parent
         while (p != null && p is View) {
             ancestors.add(p as View)
+            if (p === row) break // 遍历到 row 级别即可，节省性能
             p = p.parent
         }
 
@@ -426,7 +427,6 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
             val isAnchor = (v === anchor)
             val isAncestor = ancestors.contains(v)
             
-            // 包含微信自定义组件 (如 MMNeat7extView 等富文本/图片控件)
             val className = v.javaClass.simpleName
             val isContentNode = v is android.widget.ImageView || 
                                 v is android.widget.TextView || 
@@ -435,6 +435,7 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
                                 className.contains("Image", ignoreCase = true) ||
                                 className.contains("Button", ignoreCase = true)
 
+            // 如果是有实际内容的节点，且不是气泡本体及其祖先
             if (isContentNode && !isAnchor && !isAncestor) {
                 val loc = IntArray(2)
                 v.getLocationOnScreen(loc)
@@ -447,6 +448,7 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
                 val badgeBottom = targetY + badgeHeight
                 val intersectsVertically = (vTop < badgeBottom) && (vBottom > badgeTop)
                 
+                // 仅扩增外部边界
                 if (intersectsVertically) {
                     if (badge.isSelfSender) {
                         if (vRight <= anchorRight - (anchor.width / 4)) {
@@ -471,22 +473,19 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
 
         val gap = BADGE_GAP_DP.dpToPx(row.context).toFloat()
         
-        // 核心修复：解除父容器的裁剪限制，防止因宽度不足导致徽标被强行挤压回文字上方
+        // 核心修复：解除父容器的裁剪限制，允许徽标在极其宽的卡片中溢出而不被截断
         (row as? ViewGroup)?.apply {
             clipChildren = false
             clipToPadding = false
             (parent as? ViewGroup)?.clipChildren = false
         }
         
-        // 按照屏幕实际物理宽度计算最大极限，允许徽标跨出卡片区域
-        val screenWidth = row.context.resources.displayMetrics.widthPixels
-        val maxTargetX = (screenWidth - badge.rowLocation[0] - badgeWidth).toFloat()
-        val minTargetX = -badge.rowLocation[0].toFloat()
-        
+        // 核心修复：彻底去掉了 coerceIn 对于 X 轴最大屏幕宽度的限制！
+        // 这样计算出的坐标就永远在白色卡片外侧，再也不会被强行挤进文字上方了。
         val targetX = if (badge.isSelfSender) {
-            (effectiveLeft - gap - badgeWidth).coerceIn(minTargetX, maxTargetX)
+            effectiveLeft - gap - badgeWidth
         } else {
-            (effectiveRight + gap).coerceIn(minTargetX, maxTargetX)
+            effectiveRight + gap
         }
             
         if (badgeView.translationX != targetX || badgeView.translationY != targetY) {
@@ -494,6 +493,7 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
             badgeView.translationY = targetY
         }
     }
+
     // Same icon style as SwipeMessageOperations' swipe action icons: a tinted vector glyph on a
     // circular backdrop, in red to mark the message as deleted.
     @SuppressLint("AppCompatCustomView")
