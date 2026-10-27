@@ -411,12 +411,11 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         var effectiveLeft = anchorLeft
         var effectiveRight = anchorRight
 
-        // 2. 递归寻找与徽标实际 Y 轴坐标有重叠的组件，计算最外侧边界
+        // 2. 递归寻找实际有视觉意义的组件，动态扩展边界
         fun traverse(v: View) {
             if (v === badgeView || !v.isVisible || v.width == 0 || v.alpha == 0f) return
             
-            // 核心修复：过滤掉宽度几乎占满整行的底层容器 (避免把整行透明 Wrapper 算作气泡边界)
-            // 真实的卡片/气泡因为有头像和边距，宽度绝不会超过整行的 95%
+            // 过滤掉宽度几乎占满整行的底层结构容器
             if (v.width >= row.width * 0.95f) {
                 if (v is ViewGroup) {
                     for (i in 0 until v.childCount) traverse(v.getChildAt(i))
@@ -424,29 +423,43 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
                 return
             }
 
-            val loc = IntArray(2)
-            v.getLocationOnScreen(loc)
-            val vLeft = loc[0] - badge.rowLocation[0]
-            val vRight = vLeft + v.width
-            val vTop = loc[1] - badge.rowLocation[1]
-            val vBottom = vTop + v.height
+            val className = v.javaClass.simpleName
             
-            val badgeTop = targetY
-            val badgeBottom = targetY + badgeHeight
-            val intersectsVertically = (vTop < badgeBottom) && (vBottom > badgeTop)
-            
-            if (intersectsVertically && v !== anchor) {
-                if (badge.isSelfSender) {
-                    // 发出的消息：找最左侧边界
-                    // 排除屏幕左侧的 CheckBox：要求控件不能离气泡太远
-                    if (vRight >= anchorLeft - badgeWidth) {
-                        effectiveLeft = minOf(effectiveLeft, vLeft)
-                    }
-                } else {
-                    // 收到的消息：找最右侧边界
-                    // 白框 ViewGroup 也会走到这里，并贡献其真实的右侧物理边缘
-                    if (vLeft <= anchorRight + badgeWidth) {
-                        effectiveRight = maxOf(effectiveRight, vRight)
+            // 核心修复：只认“真”控件！
+            // 条件1：是文字、图片、进度条等实体内容节点
+            val isContent = v is android.widget.ImageView || 
+                            v is android.widget.TextView || 
+                            v is android.widget.ProgressBar ||
+                            className.contains("Text", ignoreCase = true) ||
+                            className.contains("Image", ignoreCase = true) ||
+                            className.contains("Button", ignoreCase = true)
+            // 条件2：带有背景（例如包裹小程序、聊天记录的白色卡片 ViewGroup）
+            val hasBackground = v.background != null
+
+            // 完美过滤掉微信用于占位、挤压排版的透明隐形 View 或 Space
+            if (isContent || hasBackground) {
+                val loc = IntArray(2)
+                v.getLocationOnScreen(loc)
+                val vLeft = loc[0] - badge.rowLocation[0]
+                val vRight = vLeft + v.width
+                val vTop = loc[1] - badge.rowLocation[1]
+                val vBottom = vTop + v.height
+                
+                val badgeTop = targetY
+                val badgeBottom = targetY + badgeHeight
+                val intersectsVertically = (vTop < badgeBottom) && (vBottom > badgeTop)
+                
+                if (intersectsVertically && v !== anchor) {
+                    if (badge.isSelfSender) {
+                        // 寻找最左侧边界 (排除离得太远的无关控件)
+                        if (vRight >= anchorLeft - badgeWidth * 2) {
+                            effectiveLeft = minOf(effectiveLeft, vLeft)
+                        }
+                    } else {
+                        // 寻找最右侧边界
+                        if (vLeft <= anchorRight + badgeWidth * 2) {
+                            effectiveRight = maxOf(effectiveRight, vRight)
+                        }
                     }
                 }
             }
@@ -463,7 +476,7 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
 
         val gap = BADGE_GAP_DP.dpToPx(row.context).toFloat()
         
-        // 解除父容器的裁剪限制，允许徽标在极其宽的卡片中溢出而不被截断
+        // 解除父容器的裁剪限制，允许徽标在边缘溢出而不被截断
         (row as? ViewGroup)?.apply {
             clipChildren = false
             clipToPadding = false
@@ -481,6 +494,7 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
             badgeView.translationY = targetY
         }
     }
+
   // Same icon style as SwipeMessageOperations' swipe action icons: a tinted vector glyph on a
     // circular backdrop, in red to mark the message as deleted.
     @SuppressLint("AppCompatCustomView")
