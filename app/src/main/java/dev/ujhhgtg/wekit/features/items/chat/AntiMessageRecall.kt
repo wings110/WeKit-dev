@@ -404,7 +404,7 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
         val anchorTop = badge.anchorLocation[1] - badge.rowLocation[1]
         val anchorBottom = anchorTop + anchor.height
 
-        // 1. 改为垂直居中：先计算出居中时的目标 Y 坐标
+        // 1. 改为垂直居中：计算居中时的目标 Y 坐标
         val anchorCenterY = anchorTop + anchor.height / 2f
         val targetY = (anchorCenterY - badgeHeight / 2f).coerceIn(0f, (row.height - badgeHeight).toFloat())
 
@@ -426,11 +426,14 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
             val isAnchor = (v === anchor)
             val isAncestor = ancestors.contains(v)
             
-            // 核心修复：只检测具有实质显示内容的控件（图标、文本、进度条）
-            // 完美忽略微信用于占位、挤压排版的透明 View 或 Space
+            // 包含微信自定义组件 (如 MMNeat7extView 等富文本/图片控件)
+            val className = v.javaClass.simpleName
             val isContentNode = v is android.widget.ImageView || 
                                 v is android.widget.TextView || 
-                                v is android.widget.ProgressBar
+                                v is android.widget.ProgressBar ||
+                                className.contains("Text", ignoreCase = true) ||
+                                className.contains("Image", ignoreCase = true) ||
+                                className.contains("Button", ignoreCase = true)
 
             if (isContentNode && !isAnchor && !isAncestor) {
                 val loc = IntArray(2)
@@ -446,12 +449,10 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
                 
                 if (intersectsVertically) {
                     if (badge.isSelfSender) {
-                        // 己方消息：寻找气泡左侧的附加控件
                         if (vRight <= anchorRight - (anchor.width / 4)) {
                             effectiveLeft = minOf(effectiveLeft, vLeft)
                         }
                     } else {
-                        // 对方消息：寻找气泡右侧的附加控件
                         if (vLeft >= anchorLeft + (anchor.width / 4)) {
                             effectiveRight = maxOf(effectiveRight, vRight)
                         }
@@ -459,7 +460,6 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
                 }
             }
 
-            // 只要不是 anchor，无论它是容器还是内容，都继续向下遍历它的子节点
             if (!isAnchor && v is ViewGroup) {
                 for (i in 0 until v.childCount) {
                     traverse(v.getChildAt(i))
@@ -470,12 +470,23 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
         traverse(row)
 
         val gap = BADGE_GAP_DP.dpToPx(row.context).toFloat()
-        val rowRightLimit = (row.width - badgeWidth).toFloat()
+        
+        // 核心修复：解除父容器的裁剪限制，防止因宽度不足导致徽标被强行挤压回文字上方
+        (row as? ViewGroup)?.apply {
+            clipChildren = false
+            clipToPadding = false
+            (parent as? ViewGroup)?.clipChildren = false
+        }
+        
+        // 按照屏幕实际物理宽度计算最大极限，允许徽标跨出卡片区域
+        val screenWidth = row.context.resources.displayMetrics.widthPixels
+        val maxTargetX = (screenWidth - badge.rowLocation[0] - badgeWidth).toFloat()
+        val minTargetX = -badge.rowLocation[0].toFloat()
         
         val targetX = if (badge.isSelfSender) {
-            (effectiveLeft - gap - badgeWidth).coerceIn(0f, rowRightLimit)
+            (effectiveLeft - gap - badgeWidth).coerceIn(minTargetX, maxTargetX)
         } else {
-            (effectiveRight + gap).coerceIn(0f, rowRightLimit)
+            (effectiveRight + gap).coerceIn(minTargetX, maxTargetX)
         }
             
         if (badgeView.translationX != targetX || badgeView.translationY != targetY) {
