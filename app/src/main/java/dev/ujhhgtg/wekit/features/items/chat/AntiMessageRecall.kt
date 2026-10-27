@@ -404,14 +404,18 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
         val anchorTop = badge.anchorLocation[1] - badge.rowLocation[1]
         val anchorBottom = anchorTop + anchor.height
 
+        // 1. 改为垂直居中：先计算出居中时的目标 Y 坐标
+        val anchorCenterY = anchorTop + anchor.height / 2f
+        val targetY = (anchorCenterY - badgeHeight / 2f).coerceIn(0f, (row.height - badgeHeight).toFloat())
+
         var effectiveLeft = anchorLeft
         var effectiveRight = anchorRight
 
-        // 遞迴尋找與氣泡同一水平線上的所有深層組件，計算出真實的最大邊界
+        // 2. 递归寻找与徽标实际 Y 轴坐标有重叠的深层组件，计算真实边界
         fun traverse(v: View) {
             if (v === badgeView || !v.isVisible || v.width == 0 || v.alpha == 0f) return
             
-            // 過濾掉寬度幾乎佔滿整行的結構性容器，避免邊界被無限放大
+            // 过滤掉宽度几乎占满整行的结构性容器，避免边界被无限放大
             if (v.width >= row.width * 0.9) {
                 if (v is ViewGroup) {
                     for (i in 0 until v.childCount) traverse(v.getChildAt(i))
@@ -425,24 +429,27 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
             val vRight = vLeft + v.width
             val vTop = loc[1] - badge.rowLocation[1]
             val vBottom = vTop + v.height
-            val vCenterY = (vTop + vBottom) / 2
             
-            // 判定條件：該組件的垂直中心點在氣泡的頂部與底部之間
-            if (vCenterY in anchorTop..anchorBottom && v !== anchor) {
+            // 判定条件：该组件在垂直方向上，与徽标即将放置的位置 (targetY 到 targetY+badgeHeight) 有交集
+            val badgeTop = targetY
+            val badgeBottom = targetY + badgeHeight
+            val intersectsVertically = (vTop < badgeBottom) && (vBottom > badgeTop)
+            
+            if (intersectsVertically && v !== anchor) {
                 if (badge.isSelfSender) {
-                    // 己方消息：排除右側頭像，尋找氣泡左側的附加控件（如發送失敗圖標）
+                    // 己方消息：寻找气泡左侧的附加控件
                     if (vRight <= anchorRight - (anchor.width / 2)) {
                         effectiveLeft = minOf(effectiveLeft, vLeft)
                     }
                 } else {
-                    // 對方消息：排除左側頭像，尋找氣泡右側的附加控件（如語音紅點、轉文字按鈕）
+                    // 对方消息：寻找气泡右侧的附加控件
                     if (vLeft >= anchorLeft + (anchor.width / 2)) {
                         effectiveRight = maxOf(effectiveRight, vRight)
                     }
                 }
             }
 
-            // 繼續向下遞迴
+            // 继续向下递归
             if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
                     traverse(v.getChildAt(i))
@@ -460,9 +467,7 @@ private fun positionRecallBadge(row: View, badge: RecallBadge) {
         } else {
             (effectiveRight + gap).coerceIn(0f, rowRightLimit)
         }
-        val targetY = (anchorBottom - badgeHeight)
-            .toFloat()
-            .coerceIn(0f, (row.height - badgeHeight).toFloat())
+        // targetY 已经在前面基于居中逻辑算好了
             
         if (badgeView.translationX != targetX || badgeView.translationY != targetY) {
             badgeView.translationX = targetX
