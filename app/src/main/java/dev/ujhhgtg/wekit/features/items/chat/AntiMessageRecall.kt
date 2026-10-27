@@ -411,58 +411,48 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         var effectiveLeft = anchorLeft
         var effectiveRight = anchorRight
 
-        // 预先收集所有的祖先容器，避免将外层布局容器误认为附加控件
-        val ancestors = mutableSetOf<View>()
-        var p = anchor.parent
-        while (p != null && p is View) {
-            ancestors.add(p as View)
-            if (p === row) break // 遍历到 row 级别即可，节省性能
-            p = p.parent
-        }
-
-        // 2. 递归寻找与徽标实际 Y 轴坐标有重叠的深层组件
+        // 2. 递归寻找与徽标实际 Y 轴坐标有重叠的组件，计算最外侧边界
         fun traverse(v: View) {
             if (v === badgeView || !v.isVisible || v.width == 0 || v.alpha == 0f) return
             
-            val isAnchor = (v === anchor)
-            val isAncestor = ancestors.contains(v)
-            
-            val className = v.javaClass.simpleName
-            val isContentNode = v is android.widget.ImageView || 
-                                v is android.widget.TextView || 
-                                v is android.widget.ProgressBar ||
-                                className.contains("Text", ignoreCase = true) ||
-                                className.contains("Image", ignoreCase = true) ||
-                                className.contains("Button", ignoreCase = true)
+            // 核心修复：过滤掉宽度几乎占满整行的底层容器 (避免把整行透明 Wrapper 算作气泡边界)
+            // 真实的卡片/气泡因为有头像和边距，宽度绝不会超过整行的 95%
+            if (v.width >= row.width * 0.95f) {
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) traverse(v.getChildAt(i))
+                }
+                return
+            }
 
-            // 如果是有实际内容的节点，且不是气泡本体及其祖先
-            if (isContentNode && !isAnchor && !isAncestor) {
-                val loc = IntArray(2)
-                v.getLocationOnScreen(loc)
-                val vLeft = loc[0] - badge.rowLocation[0]
-                val vRight = vLeft + v.width
-                val vTop = loc[1] - badge.rowLocation[1]
-                val vBottom = vTop + v.height
-                
-                val badgeTop = targetY
-                val badgeBottom = targetY + badgeHeight
-                val intersectsVertically = (vTop < badgeBottom) && (vBottom > badgeTop)
-                
-                // 仅扩增外部边界
-                if (intersectsVertically) {
-                    if (badge.isSelfSender) {
-                        if (vRight <= anchorRight - (anchor.width / 4)) {
-                            effectiveLeft = minOf(effectiveLeft, vLeft)
-                        }
-                    } else {
-                        if (vLeft >= anchorLeft + (anchor.width / 4)) {
-                            effectiveRight = maxOf(effectiveRight, vRight)
-                        }
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            val vLeft = loc[0] - badge.rowLocation[0]
+            val vRight = vLeft + v.width
+            val vTop = loc[1] - badge.rowLocation[1]
+            val vBottom = vTop + v.height
+            
+            val badgeTop = targetY
+            val badgeBottom = targetY + badgeHeight
+            val intersectsVertically = (vTop < badgeBottom) && (vBottom > badgeTop)
+            
+            if (intersectsVertically && v !== anchor) {
+                if (badge.isSelfSender) {
+                    // 发出的消息：找最左侧边界
+                    // 排除屏幕左侧的 CheckBox：要求控件不能离气泡太远
+                    if (vRight >= anchorLeft - badgeWidth) {
+                        effectiveLeft = minOf(effectiveLeft, vLeft)
+                    }
+                } else {
+                    // 收到的消息：找最右侧边界
+                    // 白框 ViewGroup 也会走到这里，并贡献其真实的右侧物理边缘
+                    if (vLeft <= anchorRight + badgeWidth) {
+                        effectiveRight = maxOf(effectiveRight, vRight)
                     }
                 }
             }
 
-            if (!isAnchor && v is ViewGroup) {
+            // 继续向下递归
+            if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
                     traverse(v.getChildAt(i))
                 }
@@ -473,15 +463,13 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
 
         val gap = BADGE_GAP_DP.dpToPx(row.context).toFloat()
         
-        // 核心修复：解除父容器的裁剪限制，允许徽标在极其宽的卡片中溢出而不被截断
+        // 解除父容器的裁剪限制，允许徽标在极其宽的卡片中溢出而不被截断
         (row as? ViewGroup)?.apply {
             clipChildren = false
             clipToPadding = false
             (parent as? ViewGroup)?.clipChildren = false
         }
         
-        // 核心修复：彻底去掉了 coerceIn 对于 X 轴最大屏幕宽度的限制！
-        // 这样计算出的坐标就永远在白色卡片外侧，再也不会被强行挤进文字上方了。
         val targetX = if (badge.isSelfSender) {
             effectiveLeft - gap - badgeWidth
         } else {
@@ -493,8 +481,7 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
             badgeView.translationY = targetY
         }
     }
-
-    // Same icon style as SwipeMessageOperations' swipe action icons: a tinted vector glyph on a
+  // Same icon style as SwipeMessageOperations' swipe action icons: a tinted vector glyph on a
     // circular backdrop, in red to mark the message as deleted.
     @SuppressLint("AppCompatCustomView")
     private class RecallBadgeIconView(
