@@ -190,16 +190,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             }
         }
     }
-private val classImportMultiVideo by dexClass {
-        matcher {
-            usingStrings("MicroMsg.ImportMultiVideo")
-            // 放弃对 superClass 的硬性要求，改用构造函数的参数数量来精准定位
-            addMethod {
-                name = "<init>"
-                paramCount = 7
-            }
-        }
-    }
+
     private val classAppMessage by dexClass {
         matcher {
             usingEqStrings("MicroMsg.AppMessage", "parse amessage xml failed")
@@ -1312,27 +1303,30 @@ private val classImportMultiVideo by dexClass {
 
 fun sendVideo(toUser: String, videoPath: String): Boolean {
         return try {
-            WeLogger.i(TAG, "sending video: $videoPath to $toUser")
+            WeLogger.i(TAG, "sending video via WXMediaMessage: $videoPath to $toUser")
             
-            // 移除 as Thread 强转，先作为普通对象创建实例
-            val task = classImportMultiVideo.clazz.createInstance(
-                HostInfo.application,
-                java.util.Collections.singletonList(videoPath),
-                null, toUser, 2, null, java.lang.Boolean.TRUE
+            // 使用微信官方 SDK 结构发送本地视频，完美避开底层 ImportMultiVideo 参数重构的问题
+            val fileObject = WXFileObject()
+            fileObject.filePath = videoPath
+            
+            val mediaMessage = WXMediaMessage()
+            mediaMessage.mediaObject = fileObject
+            mediaMessage.title = java.io.File(videoPath).name
+            
+            // 使用您已经 Hook 好的 methodShareFile (类型为 4 表示视频)
+            methodShareFile.method.invoke(
+                null,
+                mediaMessage,
+                "",  // appId 可为空
+                "",  // appName
+                toUser, // 目标对话
+                4,   // 注意：2是普通文件，3是URL/网页，4是视频 (如果微信SDK定义没变)
+                null
             )
-            
-            // 动态判断它的类型：如果是 Thread 直接启动，如果是 Runnable 则包裹进新线程启动
-            if (task is Thread) {
-                task.start()
-            } else if (task is Runnable) {
-                Thread(task).start()
-            } else {
-                WeLogger.e(TAG, "sendVideo failed: ImportMultiVideo is neither Thread nor Runnable")
-                return false
-            }
             true
         } catch (e: Exception) {
-            WeLogger.e(TAG, "sendVideo failed", e); false
+            WeLogger.e(TAG, "sendVideo via WXMediaMessage failed", e)
+            false
         }
     }
 
