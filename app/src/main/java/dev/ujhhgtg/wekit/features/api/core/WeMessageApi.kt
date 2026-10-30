@@ -191,13 +191,15 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         }
     }
 private val classImportMultiVideo by dexClass {
-    matcher {
-        // 放弃包名限制，直接搜字符串。因为你在 8.0.79 确实搜到了这个字符串
-        usingStrings("MicroMsg.ImportMultiVideo")
-        // 这个类是为了发视频，且你代码里强转为了 Thread，所以它必须是一个 Thread 或 Runnable
-        superClass("java.lang.Thread") 
+        matcher {
+            usingStrings("MicroMsg.ImportMultiVideo")
+            // 放弃对 superClass 的硬性要求，改用构造函数的参数数量来精准定位
+            addMethod {
+                name = "<init>"
+                paramCount = 7
+            }
+        }
     }
-}
     private val classAppMessage by dexClass {
         matcher {
             usingEqStrings("MicroMsg.AppMessage", "parse amessage xml failed")
@@ -1308,15 +1310,26 @@ private val classImportMultiVideo by dexClass {
         }
     }
 
-    fun sendVideo(toUser: String, videoPath: String): Boolean {
+fun sendVideo(toUser: String, videoPath: String): Boolean {
         return try {
             WeLogger.i(TAG, "sending video: $videoPath to $toUser")
-            val thread = classImportMultiVideo.clazz.createInstance(
+            
+            // 移除 as Thread 强转，先作为普通对象创建实例
+            val task = classImportMultiVideo.clazz.createInstance(
                 HostInfo.application,
                 java.util.Collections.singletonList(videoPath),
                 null, toUser, 2, null, java.lang.Boolean.TRUE
-            ) as Thread
-            thread.start()
+            )
+            
+            // 动态判断它的类型：如果是 Thread 直接启动，如果是 Runnable 则包裹进新线程启动
+            if (task is Thread) {
+                task.start()
+            } else if (task is Runnable) {
+                Thread(task).start()
+            } else {
+                WeLogger.e(TAG, "sendVideo failed: ImportMultiVideo is neither Thread nor Runnable")
+                return false
+            }
             true
         } catch (e: Exception) {
             WeLogger.e(TAG, "sendVideo failed", e); false

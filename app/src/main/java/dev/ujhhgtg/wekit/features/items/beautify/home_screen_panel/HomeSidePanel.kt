@@ -108,7 +108,7 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
 
     private val classWalletCache by dexClass {
         matcher {
-            className = "com.tencent.mm.wallet_core.model.m1"
+            className = "com.tencent.mm.wallet_core.model.j1"
         }
     }
 
@@ -124,7 +124,7 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
 
     private val methodWalletCacheRead by dexMethod {
         matcher {
-            declaredClass = "com.tencent.mm.wallet_core.model.m1"
+            declaredClass = "com.tencent.mm.wallet_core.model.j1"
             name = "i"
             paramCount = 2
             returnType = "java.lang.Object"
@@ -133,7 +133,7 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
 
     private val methodWalletCacheWrite by dexMethod {
         matcher {
-            declaredClass = "com.tencent.mm.wallet_core.model.m1"
+            declaredClass = "com.tencent.mm.wallet_core.model.j1"
             name = "j"
             paramCount = 2
             returnType = "void"

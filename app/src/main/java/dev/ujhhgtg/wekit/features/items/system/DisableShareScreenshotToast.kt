@@ -16,7 +16,7 @@ object DisableShareScreenshotToast : SwitchFeature(), IResolveDex {
     private val methodDisplayToast by dexMethod {
         searchPackages("com.tencent.mm.ui.feature.api.screenshot")
         matcher {
-            usingEqStrings("MicroMsg.ScreenShotShareService", "showShareTongue, shareTongue already showing, reset onClick & countDown")
+            usingStrings("initImageBottomSheet, getOriImgPath not exists", "generate_image_source")
         }
     }
 
