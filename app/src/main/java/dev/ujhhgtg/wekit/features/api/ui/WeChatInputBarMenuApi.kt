@@ -54,9 +54,6 @@ object WeChatInputBarMenuApi : ApiFeature(), IResolveDex {
     private const val TAG = "WeChatInputBarMenuApi"
     private val providers = mutableSetOf<IActionItemsProvider>()
 
-    // ==========================================
-    // 效能優化：對發送按鈕的 Listener 進行全局反射緩存
-    // ==========================================
     private var listenerInfoFieldCache: java.lang.reflect.Field? = null
     private var onClickListenerFieldCache: java.lang.reflect.Field? = null
 
@@ -81,9 +78,6 @@ object WeChatInputBarMenuApi : ApiFeature(), IResolveDex {
         }
     }
 
-    /**
-     * 在 ChatFooter 内定位原生发送按钮 (第 0 个子视图中文本为 "发送"/"send" 的 Button)。
-     */
     fun findSendButton(chatFooter: ChatFooter): AndroidButton =
         chatFooter.findViewByChildIndexes(0)!!
             .findViewWhich { view ->
@@ -93,30 +87,21 @@ object WeChatInputBarMenuApi : ApiFeature(), IResolveDex {
                 }
             }!! as AndroidButton
 
-    /**
-     * 模拟用户点击原生发送按钮: 取发送按钮上的 OnClickListener
-     * (View 并不把监听器存为自身字段, 而是嵌在 View.ListenerInfo 里:
-     * `mListenerInfo.mOnClickListener`), 直接调用其 onClick(View) 处理器
-     * ([methodSendMessage]), 即用户点击发送键时实际执行的路径,
-     * 保留引用、@ 等全部原生能力。
-     */
     fun performSend(chatFooter: ChatFooter) {
         val sendBtn = findSendButton(chatFooter)
         
-        // 提取 View.ListenerInfo 的緩存
         if (listenerInfoFieldCache == null) {
             listenerInfoFieldCache = sendBtn.reflekt().firstField {
                 name = "mListenerInfo"
                 superclass()
-            }.field.apply { isAccessible = true }
+            }.self.apply { isAccessible = true } // 修正: 使用 .self
         }
         val listenerInfo = listenerInfoFieldCache!!.get(sendBtn)!!
 
-        // 提取 mOnClickListener 的緩存
         if (onClickListenerFieldCache == null) {
             onClickListenerFieldCache = listenerInfo.reflekt().firstField { 
                 name = "mOnClickListener" 
-            }.field.apply { isAccessible = true }
+            }.self.apply { isAccessible = true } // 修正: 使用 .self
         }
         val sendListener = onClickListenerFieldCache!!.get(listenerInfo)!!
 

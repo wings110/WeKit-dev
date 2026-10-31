@@ -13,12 +13,6 @@ import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
-/**
- * 聊天输入栏监听服务。
- *
- * 监听聊天界面输入栏的文本变化事件，其他功能可通过 [addListener] 注册实现
- * [IInputBarListener] 接口的监听器来接收文本变化通知。
- */
 object WeChatInputBarApi : ApiFeature() {
 
     override val technicalId = "聊天输入栏监听服务"
@@ -35,9 +29,6 @@ object WeChatInputBarApi : ApiFeature() {
     private val listeners = CopyOnWriteArrayList<IInputBarListener>()
     private val hookedFooters = Collections.newSetFromMap(WeakHashMap<ChatFooter, Boolean>())
 
-    // ==========================================
-    // 效能優化：對輸入欄文本監聽事件進行全局反射緩存
-    // ==========================================
     private var inputEditTextExposedField: java.lang.reflect.Field? = null
     private var addTextChangedListenerMethod: java.lang.reflect.Method? = null
 
@@ -57,13 +48,12 @@ object WeChatInputBarApi : ApiFeature() {
 
                 if (!hookedFooters.add(chatFooter)) return@hookAfter
 
-                // 使用反射緩存避免每次打開對話時重新掃描 ChatFooter
                 if (inputEditTextExposedField == null) {
                     inputEditTextExposedField = chatFooter.reflekt().firstField {
                         type { clazz ->
                             clazz.isInterface && clazz.declaredMethods.any { it.name == "addTextChangedListener" }
                         }
-                    }.field.apply { isAccessible = true }
+                    }.self.apply { isAccessible = true } // 修正: 使用 .self
                 }
                 val fieldInstance = inputEditTextExposedField!!.get(chatFooter)!!
                 
@@ -71,7 +61,7 @@ object WeChatInputBarApi : ApiFeature() {
                     addTextChangedListenerMethod = fieldInstance.reflekt().firstMethod {
                         name = "addTextChangedListener"
                         superclass()
-                    }.method.apply { isAccessible = true }
+                    }.self.apply { isAccessible = true } // 修正: 使用 .self
                 }
                 
                 addTextChangedListenerMethod!!.invoke(fieldInstance, object : TextWatcher {

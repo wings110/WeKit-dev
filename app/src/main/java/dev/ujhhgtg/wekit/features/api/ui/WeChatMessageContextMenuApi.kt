@@ -90,9 +90,6 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
 
     private val providers = mutableSetOf<IMenuItemsProvider>()
 
-    // ==========================================
-    // 效能優化：對長按菜單的回調進行全局反射緩存
-    // ==========================================
     private var longClickListenerFieldCache: java.lang.reflect.Field? = null
     private var chattingContextFieldCache: java.lang.reflect.Field? = null
     private var cleanupFieldsCache: List<java.lang.reflect.Field>? = null
@@ -197,7 +194,7 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
                     type {
                         it isSubclassOf View.OnLongClickListener::class
                     }
-                }.field.apply { isAccessible = true }
+                }.self.apply { isAccessible = true } // 修正: 使用 .self
         }
         return longClickListenerFieldCache!!.get(thisObject) as View.OnLongClickListener
     }
@@ -210,7 +207,7 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
                 .firstField {
                     type = WeMessageApi.classChattingContext.clazz
                     superclass()
-                }.field.apply { isAccessible = true }
+                }.self.apply { isAccessible = true } // 修正: 使用 .self
         }
         val ctx = chattingContextFieldCache!!.get(viewOnLongClickListener)!!
         return ChattingContext(ctx)
@@ -227,7 +224,7 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
                             it.parameterCount == 0 && it.returnType == Void.TYPE
                         }
                 }
-            }.map { it.field.apply { isAccessible = true } }
+            }.map { it.self.apply { isAccessible = true } } // 修正: 使用 .self
         }
         
         val fields = cleanupFieldsCache!!
@@ -241,7 +238,7 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
                 callback.reflekt().firstMethod {
                     parameterCount = 0
                     returnType = Void.TYPE
-                }.method.apply { isAccessible = true }
+                }.self.apply { isAccessible = true } // 修正: 使用 .self
             }
             method.invoke(callback)
         }
@@ -251,7 +248,7 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
         if (componentFieldCache == null) {
             componentFieldCache = forwardListener.reflekt().firstField {
                 type = methodMultiGetSelectedMessages.method.declaringClass
-            }.field.apply { isAccessible = true }
+            }.self.apply { isAccessible = true } // 修正: 使用 .self
         }
         val component = componentFieldCache!!.get(forwardListener)!!
         
@@ -259,7 +256,7 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
             componentChattingContextFieldCache = component.reflekt().firstField {
                 type = WeMessageApi.classChattingContext.clazz
                 superclass()
-            }.field.apply { isAccessible = true }
+            }.self.apply { isAccessible = true } // 修正: 使用 .self
         }
         val ctxInstance = componentChattingContextFieldCache!!.get(component)!!
         val chattingContext = ChattingContext(ctxInstance)

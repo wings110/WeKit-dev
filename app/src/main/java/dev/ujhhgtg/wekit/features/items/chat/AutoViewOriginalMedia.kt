@@ -36,9 +36,6 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
 
     private val lastLivePhotoBindings = WeakHashMap<Any, Any>()
 
-    // ==========================================
-    // 性能优化：全局反射缓存区，避免主线程掉帧
-    // ==========================================
     private val buttonFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     private val textViewFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
     
@@ -173,18 +170,17 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
                 if (args[1] as Boolean) return@hookAfter
                 val owner = thisObject!!
 
-                // 使用缓存读取
                 if (videoOriginBindingField == null) {
                     videoOriginBindingField = owner.reflekt().firstField {
                         type { !it.isPrimitive }
-                    }.field.apply { isAccessible = true }
+                    }.self.apply { isAccessible = true } // 修正為 .self 或直接獲取 field
                 }
                 val binding = videoOriginBindingField!!.get(owner) ?: return@hookAfter
 
                 if (videoOriginButtonField == null) {
                     videoOriginButtonField = binding.reflekt().firstField {
                         type = Button::class
-                    }.field.apply { isAccessible = true }
+                    }.self.apply { isAccessible = true }
                 }
                 val originalVideoButton = videoOriginButtonField!!.get(binding) as? Button ?: return@hookAfter
                 
@@ -197,7 +193,6 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
                 if (lastLivePhotoBindings[layer] === bindContext) return@hookAfter
                 lastLivePhotoBindings[layer] = bindContext
 
-                // 使用缓存读取，解决极度耗时的深层反射遍历
                 if (livePhotoBindingField == null) {
                     livePhotoBindingField = layer.reflekt().firstField {
                         type { candidate ->
@@ -205,14 +200,14 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
                                 type = MEDIA_DOWNLOAD_TEXT_CLASS
                             }.isNotEmpty()
                         }
-                    }.field.apply { isAccessible = true }
+                    }.self.apply { isAccessible = true }
                 }
                 val binding = livePhotoBindingField!!.get(layer) ?: return@hookAfter
 
                 if (livePhotoTextControlField == null) {
                     livePhotoTextControlField = binding.reflekt().firstField {
                         type = MEDIA_DOWNLOAD_TEXT_CLASS
-                    }.field.apply { isAccessible = true }
+                    }.self.apply { isAccessible = true }
                 }
                 val originalImageControl = livePhotoTextControlField!!.get(binding) as? View ?: return@hookAfter
 
@@ -231,11 +226,10 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
 
     private fun clickVisibleOriginalMediaButtons(owner: Any) {
         val ownerClass = owner.javaClass
-        // 缓存类的 Button 字段，避免重复反射
         val fields = buttonFieldsCache.getOrPut(ownerClass) {
             owner.reflekt().fields {
                 type = Button::class
-            }.map { it.field }.also { list ->
+            }.map { it.self }.also { list -> // 修正: 使用 .self
                 list.forEach { it.isAccessible = true }
             }
         }
@@ -253,11 +247,10 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
 
     private fun View.hasVisibleOriginalMediaLabel(): Boolean {
         val clazz = this.javaClass
-        // 缓存类的 TextView 字段，避免重复反射
         val fields = textViewFieldsCache.getOrPut(clazz) {
             this.reflekt().fields {
                 type = TextView::class
-            }.map { it.field }.also { list ->
+            }.map { it.self }.also { list -> // 修正: 使用 .self
                 list.forEach { it.isAccessible = true }
             }
         }
