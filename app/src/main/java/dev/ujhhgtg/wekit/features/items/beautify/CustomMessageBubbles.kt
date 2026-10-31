@@ -96,7 +96,6 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
     private const val LEFT_BUBBLE_FILE = "left_bubble.9.png"
     private const val RIGHT_BUBBLE_FILE = "right_bubble.9.png"
 
-    // 高頻渲染視圖的緩存 Tag (避免在 8.0.80 中瘋狂遍歷 View 樹)
     private const val TAG_NEAT_TEXT_VIEW = 0x7E000020
     private const val TAG_BUBBLE_VIEW = 0x7E000021
     private const val TAG_BUBBLE_TEXT_VIEW = 0x7E000022
@@ -192,7 +191,6 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
         @Suppress("DEPRECATION")
         when (msgInfo.type) {
             MessageType.TEXT, MessageType.LINK, MessageType.GROUP_NOTE, MessageType.QUOTE -> {
-                // 效能優化：通過 View Tag 進行 O(1) 的視圖緩存
                 var neatTextView = view.getTag(TAG_NEAT_TEXT_VIEW) as? MMNeat7extView
                 if (neatTextView == null) {
                     neatTextView = view.findViewWhich { it is MMNeat7extView } as? MMNeat7extView
@@ -237,7 +235,8 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
                 @Suppress("UNCHECKED_CAST")
                 var voiceBubbles = view.getTag(TAG_VOICE_BUBBLES) as? List<View>
                 if (voiceBubbles == null) {
-                    voiceBubbles = view.findViewsWhich { hasBubbleTag(it) || it is AnimImageView }
+                    // 修正 1：加上 .toList() 將 Sequence 轉換為 List
+                    voiceBubbles = view.findViewsWhich { hasBubbleTag(it) || it is AnimImageView }.toList()
                     view.setTag(TAG_VOICE_BUBBLES, voiceBubbles)
                 }
                 voiceBubbles.forEach { applyBubble(it, msgInfo.isSelfSender) }
@@ -250,7 +249,9 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
                                 && (0 until v.childCount).any { hasBubbleTag(v.getChildAt(it)) }
                                 && (0 until v.childCount).any { v.getChildAt(it) is AnimImageView }
                     } as? ViewGroup
-                    voiceTexts = container?.findViewsWhich { it is TextView }?.map { it as TextView } ?: emptyList()
+                    
+                    // 修正 2：加上 .toList() 避免與 emptyList() 型別推斷衝突
+                    voiceTexts = container?.findViewsWhich { it is TextView }?.map { it as TextView }?.toList() ?: emptyList()
                     view.setTag(TAG_VOICE_TEXTS, voiceTexts)
                 }
                 voiceTexts.forEach { applyForegroundColor(it, msgInfo.isSelfSender) }
