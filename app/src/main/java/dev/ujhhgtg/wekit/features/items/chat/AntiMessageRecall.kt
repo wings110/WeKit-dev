@@ -129,7 +129,7 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         val view: View,
         val isSelfSender: Boolean,
         var anchor: View,
-        val preDrawListener: ViewTreeObserver.OnPreDrawListener,
+        val layoutListener: View.OnLayoutChangeListener, // 使用 OnLayoutChangeListener
         val rowLocation: IntArray = IntArray(2),
         val anchorLocation: IntArray = IntArray(2),
     )
@@ -363,17 +363,20 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         }
         rowGroup.addView(badgeView, params)
 
-        val preDrawListener = ViewTreeObserver.OnPreDrawListener {
+        // 修复：将 OnPreDrawListener 替换为 OnLayoutChangeListener 避免主线程帧阻塞
+        val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             badges[row]?.let { positionRecallBadge(row, it) }
-            true
         }
-        badges[row] = RecallBadge(badgeView, isSelfSender, anchor, preDrawListener)
-        row.viewTreeObserver.addOnPreDrawListener(preDrawListener)
+        badges[row] = RecallBadge(badgeView, isSelfSender, anchor, layoutListener)
+        row.addOnLayoutChangeListener(layoutListener)
+        
+        // 确保首次附加时进行一次定位计算
+        row.post { badges[row]?.let { positionRecallBadge(row, it) } }
     }
 
     private fun removeRecallBadge(row: View) {
         val badge = badges.remove(row) ?: return
-        row.viewTreeObserver.removeOnPreDrawListener(badge.preDrawListener)
+        row.removeOnLayoutChangeListener(badge.layoutListener) // 对应修改为 layoutListener
         (row as? ViewGroup)?.removeView(badge.view)
     }
 
