@@ -31,4 +31,3 @@ object DisableShareScreenshotToast : SwitchFeature(), IResolveDex {
             }
         }
     }
-}
