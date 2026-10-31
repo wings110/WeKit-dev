@@ -268,11 +268,11 @@ object MessageTimeEnhancements : ClickableFeature(),
         renderMessageTime(msgInfo, time, forceVisible = tracked, readReceiptCount = count)
     }
 
-    private fun findTimeTextView(root: View): TextView? {
+private fun findTimeTextView(root: View): TextView? {
         var timeTv: TextView? = null
         
-        // 正确使用已导入的工具函数，将 root 作为第一个参数传递
-        findViewWhich(root) { child ->
+        // 修复编译错误：作为扩展函数调用 (root.findViewWhich)
+        root.findViewWhich { child ->
             if (child is TextView && child.getTag(READ_RECEIPTS_BINDING_GENERATION_TAG) != null) {
                 timeTv = child
                 return@findViewWhich true
