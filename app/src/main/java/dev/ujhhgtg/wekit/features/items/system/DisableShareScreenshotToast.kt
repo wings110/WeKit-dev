@@ -22,12 +22,12 @@ object DisableShareScreenshotToast : SwitchFeature(), IResolveDex {
 
     override fun onEnable() {
         methodDisplayToast.hookBefore {
-            // 修复卡顿：如果方法返回的是 boolean（如 8.0.80），则必须返回 false 拦截
-            // 如果返回的是 void（如旧版本），则继续返回 null 拦截
-            if (method.returnType == Boolean::class.javaPrimitiveType) {
+            // 修复卡顿：通过 methodDisplayToast.method 获取方法并判断返回类型
+            if (methodDisplayToast.method.returnType == Boolean::class.javaPrimitiveType) {
                 result = false
             } else {
                 result = null
             }
         }
     }
+}
