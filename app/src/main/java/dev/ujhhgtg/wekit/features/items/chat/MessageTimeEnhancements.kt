@@ -45,14 +45,13 @@ import dev.ujhhgtg.wekit.ui.content.m3.ColorPickerWidget
 import dev.ujhhgtg.wekit.ui.content.m3.PlaceholderChips
 import dev.ujhhgtg.wekit.ui.content.m3.SegmentedColumn
 import dev.ujhhgtg.wekit.ui.content.m3.SwitchWidget
+import dev.ujhhgtg.wekit.ui.utils.findViewWhich
 import dev.ujhhgtg.wekit.ui.utils.showComposeDialog
 import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.android.isDarkMode
 import dev.ujhhgtg.wekit.utils.android.showToast
 import dev.ujhhgtg.wekit.utils.formatEpoch
 
-
-/** View tags shared with [ReadReceipts] while keeping its bind state on the time view. */
 const val READ_RECEIPTS_MESSAGE_ID_TAG = 0x7E000010
 const val READ_RECEIPTS_BINDING_GENERATION_TAG = 0x7E000011
 const val READ_RECEIPTS_COUNT_TAG = 0x7E000012
@@ -135,8 +134,6 @@ object MessageTimeEnhancements : ClickableFeature(),
         }
 
         if (result.contains($$"$type")) {
-//            val typeStr = "0x${msgInfo.typeCode.toString(16).uppercase(Locale.ROOT)}"
-//            result = result.replace($$"$type", typeStr)
             result = result.replace($$"$type", msgInfo.typeCode.toString())
         }
 
@@ -166,13 +163,6 @@ object MessageTimeEnhancements : ClickableFeature(),
         return result
     }
 
-    /**
-     * Re-renders the message-time view, optionally including a read-receipt count.
-     *
-     * Read-receipt updates use this entry point instead of reproducing the time formatting and
-     * styling rules. A null count is meaningful: it clears an active template placeholder but
-     * never adds a suffix to native text.
-     */
     @SuppressLint("SetTextI18n")
     fun renderMessageTime(
         msgInfo: MessageInfo,
@@ -203,21 +193,18 @@ object MessageTimeEnhancements : ClickableFeature(),
 
         if (!enhancementActive) return
 
-        // Dynamic text color configuration based on system theme
         val rawColor = if (context.isDarkMode) textColorDark else textColorLight
         val parsedColor = runCatching { rawColor.toColorInt() }.getOrElse { Color.GRAY }
         time.setTextColor(parsedColor)
 
         time.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
 
-        // 1. Convert 12dp to pixels dynamically so it matches standard screen-edge spacing
         val edgeMarginPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
             12f,
             context.resources.displayMetrics
         ).toInt()
 
-        // 2. Make the paddings above and below the time smaller (2dp)
         val verticalPaddingPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
             2f,
@@ -227,7 +214,6 @@ object MessageTimeEnhancements : ClickableFeature(),
 
         val lp = time.layoutParams as? RelativeLayout.LayoutParams
         if (lp != null) {
-            // System messages are always centered, regardless of user config or sender
             if (isAlwaysCentered || msgInfo.type?.isSystem == true) {
                 lp.addRule(RelativeLayout.CENTER_HORIZONTAL)
                 lp.removeRule(RelativeLayout.ALIGN_PARENT_START)
@@ -238,42 +224,30 @@ object MessageTimeEnhancements : ClickableFeature(),
             } else {
                 lp.removeRule(RelativeLayout.CENTER_HORIZONTAL)
 
-                // 3. Conditional alignment based on who sent the message
                 if (msgInfo.isSelfSender) {
-                    // Align to the Right (End)
                     lp.removeRule(RelativeLayout.ALIGN_PARENT_START)
                     lp.addRule(RelativeLayout.ALIGN_PARENT_END)
-
                     lp.marginEnd = edgeMarginPx
-                    lp.marginStart = 0 // Clear opposing margin to prevent bugs on view recycling
-
+                    lp.marginStart = 0
                     time.gravity = Gravity.END
                 } else {
-                    // Align to the Left (Start)
                     lp.removeRule(RelativeLayout.ALIGN_PARENT_END)
                     lp.addRule(RelativeLayout.ALIGN_PARENT_START)
-
                     lp.marginStart = edgeMarginPx
-
                     lp.marginEnd = 0
                     time.gravity = Gravity.START
                 }
             }
-
             time.layoutParams = lp
         }
     }
 
-    @SuppressLint("SetTextI18n")
-@SuppressLint("SetTextI18n")
     override fun onCreateView(
         param: HookParam,
         view: View
     ) {
         val msgInfo = WeChatMessageViewApi.getMsgInfoFromParam(param)
 
-        // 性能修復：放棄耗時的反射，改為直接在視圖樹中尋找 TextView。
-        // 在微信聊天氣泡的最外層佈局中，通常第一個 TextView 就是顯示時間的組件。
         val time = findTimeTextView(view) ?: return
 
         val nextGeneration = ((time.getTag(READ_RECEIPTS_BINDING_GENERATION_TAG) as? Long) ?: 0L) + 1L
@@ -294,38 +268,20 @@ object MessageTimeEnhancements : ClickableFeature(),
         renderMessageTime(msgInfo, time, forceVisible = tracked, readReceiptCount = count)
     }
 
-    // 輔助方法：高效查找時間 TextView
     private fun findTimeTextView(root: View): TextView? {
-        // 大多數情況下，時間視圖的 ID 在微信的佈局 XML 中是有固定規律的，
-        // 或者它通常位於整個 Item 佈局的頂部（索引較靠前）。
-        // 我們使用 WeKit 已有的 findViewWhich 工具函數（或者自己實現一個簡單的 BFS/DFS）
-        // 來尋找這個 TextView。這裡我們採用最快的方式：
-        
-        // 嘗試通過已知的上下文 ID（如果可能的話，但這會隨版本變化）。
-        // 更穩定的做法是遍歷，因為單個 Item 的視圖樹並不深。
-        
         var timeTv: TextView? = null
-        dev.ujhhgtg.wekit.ui.utils.findViewWhich(root) { child ->
-            // 微信的時間 TextView 通常是居中對齊或者具有特定的佈局參數。
-            // 但最簡單的是，它通常是佈局中*第一個*可見且包含日期的 TextView。
-            // 為了不影響現有邏輯，我們只要求它是 TextView 且之前被當作時間視圖使用過。
-            // 更精準的判斷：如果某個 TextView 已經被設置了我們的 TAG，那肯定就是它；
-            // 否則，我們嘗試獲取 tag 對象中名為 timeTV 的字段（僅作為回退機制，且緩存結果）
-            
-            if (child is TextView) {
-                // 優先使用我們自己的 TAG 標記來快速識別
-                if (child.getTag(READ_RECEIPTS_BINDING_GENERATION_TAG) != null) {
-                    timeTv = child
-                    return@findViewWhich true // 找到了，停止遍歷
-                }
+        
+        // 正确使用已导入的工具函数，将 root 作为第一个参数传递
+        findViewWhich(root) { child ->
+            if (child is TextView && child.getTag(READ_RECEIPTS_BINDING_GENERATION_TAG) != null) {
+                timeTv = child
+                return@findViewWhich true
             }
             false
         }
         
         if (timeTv != null) return timeTv
         
-        // 如果通過遍歷沒找到（可能是第一次綁定），則退回使用反射，但只做一次！
-        // 我們把反射的結果緩存到 View 本身，這樣下次就不用再反射了。
         val tag = root.tag ?: return null
         return try {
             val tv = tag.reflekt()
@@ -335,7 +291,6 @@ object MessageTimeEnhancements : ClickableFeature(),
                 }
                 .get() as? TextView
                 
-            // 給這個找到的 TextView 打上標記，以後遍歷時就能瞬間找到了
             tv?.setTag(READ_RECEIPTS_BINDING_GENERATION_TAG, 0L)
             tv
         } catch (e: Exception) {
