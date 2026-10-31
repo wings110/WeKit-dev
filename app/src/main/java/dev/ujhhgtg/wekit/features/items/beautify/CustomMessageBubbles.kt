@@ -56,8 +56,6 @@ import dev.ujhhgtg.wekit.features.api.core.models.MessageType
 import dev.ujhhgtg.wekit.features.api.ui.WeChatMessageViewApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
-import dev.ujhhgtg.wekit.features.items.beautify.CustomMessageBubbles.ICON_TINT_TAG
-import dev.ujhhgtg.wekit.features.items.beautify.CustomMessageBubbles.bubbleCache
 import dev.ujhhgtg.wekit.preferences.WePrefs.Companion.prefOption
 import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
 import dev.ujhhgtg.wekit.ui.content.Button
@@ -93,12 +91,18 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
 
     private const val TAG = "CustomMessageBubbles"
 
-    // Guards the parse-failure toast so it fires at most once per Feature lifecycle.
     private var colorParseErrorToasted = false
 
-    // The bubble images are source nine-patch PNGs (with black border markers), read in applyBubble.
-    private const val LEFT_BUBBLE_FILE = "left_bubble.9.png"   // 对方
-    private const val RIGHT_BUBBLE_FILE = "right_bubble.9.png" // 自己
+    private const val LEFT_BUBBLE_FILE = "left_bubble.9.png"
+    private const val RIGHT_BUBBLE_FILE = "right_bubble.9.png"
+
+    // 高頻渲染視圖的緩存 Tag (避免在 8.0.80 中瘋狂遍歷 View 樹)
+    private const val TAG_NEAT_TEXT_VIEW = 0x7E000020
+    private const val TAG_BUBBLE_VIEW = 0x7E000021
+    private const val TAG_BUBBLE_TEXT_VIEW = 0x7E000022
+    private const val TAG_BUBBLE_ICON_VIEW = 0x7E000023
+    private const val TAG_VOICE_BUBBLES = 0x7E000024
+    private const val TAG_VOICE_TEXTS = 0x7E000025
 
     private enum class BubbleSide(@StringRes val titleRes: Int, val fileName: String) {
         OTHER(R.string.beautify_bubble_other_message, LEFT_BUBBLE_FILE),
@@ -117,39 +121,14 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
                 .all { it.isBlank() || runCatching { it.toColorInt() }.isSuccess }
     }
 
-    // View tag holding the icon tint color (Int) for an AnimImageView. WeChat swaps in the play
-    // animation frames on click (after our bind hook runs), so we hook setCompoundDrawables* to
-    // re-tint whatever drawable it installs, reading the target color back from this tag.
-    private const val ICON_TINT_TAG = 0x7e4b17_01
-
     override fun onEnable() {
         colorParseErrorToasted = false
-//        hookVoiceIconTint()
         WeChatMessageViewApi.addListener(this)
     }
 
     override fun onDisable() {
         WeChatMessageViewApi.removeListener(this)
     }
-
-    /**
-     * The voice play icon is a compound drawable whose frames are built via `uk.e()`, which bakes a
-     * PorterDuff color filter into each drawable. A View-level tint list can't override a baked-in
-     * filter, and the playing frames are set on the AnimImageView on click (after bind), so tinting
-     * at bind time misses them entirely. Instead, hook the AnimImageView's compound-drawable setter
-     * and overwrite the filter on every drawable it receives, using the per-message color we stash
-     * on the view as [ICON_TINT_TAG] during bind.
-     */
-//    private fun hookVoiceIconTint() {
-//        TextView::class
-//            .firstMethod { name = "setCompoundDrawablesWithIntrinsicBounds"; parameterCount = 4 }
-//            .hookAfter {
-//                if (thisObject !is AnimImageView) return@hookAfter
-//                val view = thisObject as? AnimImageView ?: return@hookAfter
-//                val color = view.getTag(ICON_TINT_TAG) as? Int ?: return@hookAfter
-//                args.forEach { applyIconColorFilter(it as? Drawable, color) }
-//            }
-//    }
 
     private var thatLight by prefOption("custom_bubbles_color_that_light", "black")
     private var thatDark by prefOption("custom_bubbles_color_that_dark", "white")
@@ -161,21 +140,10 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
     private var bgThisLight by prefOption("custom_bubbles_bg_this_light", "#00000000")
     private var bgThisDark by prefOption("custom_bubbles_bg_this_dark", "#00000000")
 
-    // A nine-patch source must keep at least one interior pixel once the marker border is stripped.
     private const val MIN_BUBBLE_SIZE_PX = 3
-
-    // Bubbles are tiny by nature; the cap exists so a full-resolution photo picked by mistake can
-    // never be installed (a 12MP ARGB_8888 decode is ~48MB, and applyBubble runs on every bind).
     private const val MAX_BUBBLE_SIZE_PX = 1024
-
     private const val ABSENT_STAMP = "absent"
 
-    /**
-     * A decoded bubble, reused across binds. [stamp] is the source file's mtime + size, so a
-     * re-import (or a deletion) invalidates the entry on the next bind. A null [state] is a cached
-     * negative result — no image, or one that failed validation — so a broken file isn't re-decoded
-     * for every message either.
-     */
     private class CachedBubble(val stamp: String, val state: Drawable.ConstantState?)
 
     private val bubbleCache = ConcurrentHashMap<String, CachedBubble>()
@@ -224,60 +192,69 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
         @Suppress("DEPRECATION")
         when (msgInfo.type) {
             MessageType.TEXT, MessageType.LINK, MessageType.GROUP_NOTE, MessageType.QUOTE -> {
-                val neatTextView = view.findViewWhich { it is MMNeat7extView }!! as MMNeat7extView
-                applyForegroundColor(neatTextView, msgInfo.isSelfSender)
-                applyBubble(neatTextView, msgInfo.isSelfSender)
+                // 效能優化：通過 View Tag 進行 O(1) 的視圖緩存
+                var neatTextView = view.getTag(TAG_NEAT_TEXT_VIEW) as? MMNeat7extView
+                if (neatTextView == null) {
+                    neatTextView = view.findViewWhich { it is MMNeat7extView } as? MMNeat7extView
+                    if (neatTextView != null) view.setTag(TAG_NEAT_TEXT_VIEW, neatTextView)
+                }
+                if (neatTextView != null) {
+                    applyForegroundColor(neatTextView, msgInfo.isSelfSender)
+                    applyBubble(neatTextView, msgInfo.isSelfSender)
+                }
             }
 
             MessageType.VOIP -> {
-                val bubbleView = view.findViewWhich {
-                    it.javaClass == LinearLayout::class.java
-                            && it.tag?.javaClass?.name?.startsWith("com.tencent.mm.ui.chatting.viewitems") == true
-                }!! as LinearLayout
-                val bubbleTextView = bubbleView.findViewWhich { it is TextView }!! as TextView
-                val bubbleIconView = bubbleView.findViewWhich { it !== bubbleView && it is LinearLayout }!! as LinearLayout
-                applyForegroundColor(bubbleTextView, msgInfo.isSelfSender)
-                applyForegroundColorByBackgroundColorFilter(bubbleIconView, msgInfo.isSelfSender)
-                applyBubble(bubbleView, msgInfo.isSelfSender)
+                var bubbleView = view.getTag(TAG_BUBBLE_VIEW) as? LinearLayout
+                if (bubbleView == null) {
+                    bubbleView = view.findViewWhich {
+                        it.javaClass == LinearLayout::class.java
+                                && it.tag?.javaClass?.name?.startsWith("com.tencent.mm.ui.chatting.viewitems") == true
+                    } as? LinearLayout
+                    if (bubbleView != null) view.setTag(TAG_BUBBLE_VIEW, bubbleView)
+                }
+
+                if (bubbleView != null) {
+                    var bubbleTextView = bubbleView.getTag(TAG_BUBBLE_TEXT_VIEW) as? TextView
+                    if (bubbleTextView == null) {
+                        bubbleTextView = bubbleView.findViewWhich { it is TextView } as? TextView
+                        if (bubbleTextView != null) bubbleView.setTag(TAG_BUBBLE_TEXT_VIEW, bubbleTextView)
+                    }
+
+                    var bubbleIconView = bubbleView.getTag(TAG_BUBBLE_ICON_VIEW) as? LinearLayout
+                    if (bubbleIconView == null) {
+                        bubbleIconView = bubbleView.findViewWhich { it !== bubbleView && it is LinearLayout } as? LinearLayout
+                        if (bubbleIconView != null) bubbleView.setTag(TAG_BUBBLE_ICON_VIEW, bubbleIconView)
+                    }
+
+                    if (bubbleTextView != null) applyForegroundColor(bubbleTextView, msgInfo.isSelfSender)
+                    if (bubbleIconView != null) applyForegroundColorByBackgroundColorFilter(bubbleIconView, msgInfo.isSelfSender)
+                    applyBubble(bubbleView, msgInfo.isSelfSender)
+                }
             }
 
             MessageType.VOICE -> {
-                // The voice item stacks overlapping bubble views:
-                //   - the static bubble: a plain TextView tagged with a viewitems holder,
-                //     shown while idle (only carries the play-icon drawable, no text)
-                //   - the animated wave overlay: an AnimImageView shown on top during playback,
-                //     whose bubble background WeChat resets on every bind
-                // Style every bubble-bearing view so the overlay keeps our custom bubble too.
-                view.findViewsWhich { hasBubbleTag(it) || it is AnimImageView }
-                    .forEach { applyBubble(it, msgInfo.isSelfSender) }
+                @Suppress("UNCHECKED_CAST")
+                var voiceBubbles = view.getTag(TAG_VOICE_BUBBLES) as? List<View>
+                if (voiceBubbles == null) {
+                    voiceBubbles = view.findViewsWhich { hasBubbleTag(it) || it is AnimImageView }
+                    view.setTag(TAG_VOICE_BUBBLES, voiceBubbles)
+                }
+                voiceBubbles.forEach { applyBubble(it, msgInfo.isSelfSender) }
 
-                // The visible duration text (e.g. "5''") lives in a separate untagged TextView
-                // that shares the innermost bubble container with the static bubble and the wave
-                // overlay. The tagged bubble itself has no text, so color every TextView in that
-                // container instead. Locate the container structurally (no obfuscated ids): the
-                // group whose direct children include both a tagged bubble and an AnimImageView.
-                val container = view.findViewWhich { v ->
-                    v is ViewGroup
-                            && (0 until v.childCount).any { hasBubbleTag(v.getChildAt(it)) }
-                            && (0 until v.childCount).any { v.getChildAt(it) is AnimImageView }
-                } as ViewGroup?
-                container.findViewsWhich { it is TextView }.map { it as TextView }
-                    .forEach { applyForegroundColor(it, msgInfo.isSelfSender) }
-
-                // The play icon is a compound drawable, not text, so setTextColor never touches it.
-                // Its frames are built via uk.e() which bakes in a PorterDuff color filter, so a tint
-                // list can't override them either. Overwrite the filter directly. The idle icon sits
-                // on the static bubble now; the playing frames get swapped onto the AnimImageView on
-                // click, so we stash the color as a tag and let hookVoiceIconTint() re-apply it then.
-//                val iconColor = getForegroundColor(view.context, msgInfo.isSelfSender)
-//                if (iconColor != -1) {
-//                    container.findViewsWhich { it is TextView }.map { it as TextView }.forEach { tv ->
-//                        if (tv is AnimImageView) tv.setTag(ICON_TINT_TAG, iconColor)
-//                        tv.compoundDrawables.forEach { applyIconColorFilter(it, iconColor) }
-//                    }
-//                }
+                @Suppress("UNCHECKED_CAST")
+                var voiceTexts = view.getTag(TAG_VOICE_TEXTS) as? List<TextView>
+                if (voiceTexts == null) {
+                    val container = view.findViewWhich { v ->
+                        v is ViewGroup
+                                && (0 until v.childCount).any { hasBubbleTag(v.getChildAt(it)) }
+                                && (0 until v.childCount).any { v.getChildAt(it) is AnimImageView }
+                    } as? ViewGroup
+                    voiceTexts = container?.findViewsWhich { it is TextView }?.map { it as TextView } ?: emptyList()
+                    view.setTag(TAG_VOICE_TEXTS, voiceTexts)
+                }
+                voiceTexts.forEach { applyForegroundColor(it, msgInfo.isSelfSender) }
             }
-
             else -> {}
         }
     }
@@ -308,8 +285,6 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
         val paddingRight = bubbleView.paddingRight
         val paddingBottom = bubbleView.paddingBottom
 
-        // The cached state is untinted; each bind gets its own mutated copies so the per-message
-        // background color (and the light/dark variant) never leaks into the shared state.
         val normalDrawable = constantState.newDrawable(resources).mutate().apply {
             if (color != 0) setTint(color)
         }
@@ -333,11 +308,6 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
         }
     }
 
-    /**
-     * Returns the cached nine-patch state for [fileName], decoding it at most once per file
-     * revision. Safe to call from the bind path: [bubbleCache] is concurrent, and a redundant
-     * concurrent rebuild would only cost a duplicate decode, never a corrupt entry.
-     */
     private fun bubbleConstantState(fileName: String, resources: Resources): Drawable.ConstantState? {
         val file = KnownPaths.moduleAssets / fileName
         val stamp = runCatching {
@@ -400,19 +370,12 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
 
             NinePatchDrawable(resources, bitmapCreateBitmap, byteBuffer.array(), rect, null).constantState
         } finally {
-            // createBitmap copied the interior out, so the full-size source is dead weight; without
-            // this it used to be leaked once per message bind.
             bitmap.recycle()
         }
     }.onFailure {
         WeLogger.w(TAG, "failed to build bubble drawable from ${file.fileName}", it)
     }.getOrNull()
 
-    /**
-     * Parses a user-entered color. Empty input means "no override" and returns [fallback] silently.
-     * A genuine parse failure returns [fallback] too, but surfaces a toast at most once per Feature
-     * lifecycle (these run per message view bind, so an unguarded toast would spam).
-     */
     private fun parseColor(context: Context, rawColor: String, label: String, fallback: Int): Int {
         if (rawColor.isBlank()) return fallback
 
@@ -437,14 +400,12 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
     private fun applyForegroundColor(view: MMNeat7extView, isSelfSender: Boolean) {
         val color = getForegroundColor(view.context, isSelfSender)
         if (color == -1) return
-
         view.setTextColor(color)
     }
 
     private fun applyForegroundColor(view: TextView, isSelfSender: Boolean) {
         val color = getForegroundColor(view.context, isSelfSender)
         if (color == -1) return
-
         view.setTextColor(color)
     }
 
@@ -458,23 +419,6 @@ object CustomMessageBubbles : ClickableFeature(), WeChatMessageViewApi.ICreateVi
         )
     }
 
-    /**
-     * Overwrites a drawable's color filter with [color] (SRC_ATOP), mutating first so shared
-     * drawable state isn't affected. Used for the voice play icon, whose frames are built via
-     * uk.e() with a baked-in PorterDuff filter that a View-level tint list cannot override.
-     */
-//    private fun applyIconColorFilter(drawable: Drawable?, color: Int) {
-//        drawable?.mutate()?.colorFilter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_ATOP)
-//    }
-
-    /**
-     * Launches a system image picker and copies the chosen file's raw bytes into [fileName] under
-     * the module assets dir. Raw copy (not re-encode) preserves the nine-patch border markers.
-     *
-     * The picker accepts any image MIME type, so the dimensions are validated here rather than at
-     * bind time: applyBubble runs for every message view, and a full-resolution photo installed as
-     * a bubble would mean a multi-megabyte decode per row.
-     */
     private fun importBubbleImage(context: Context, fileName: String, label: String, onDone: () -> Unit) {
         TransparentActivity.launch(context) {
             val launcher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->

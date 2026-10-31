@@ -57,16 +57,9 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
         fun getMenuItems(): List<MenuItem>
     }
 
-    // declares how a MenuItem behaves in the multi-select (多选) message menu
     sealed interface MultiSelectSupport {
-        // auto-compat: shouldShow is evaluated against every selected message; if all pass, the
-        // item's onClick is looped over each selected message individually
         data object Auto : MultiSelectSupport
-
-        // the item is hidden from the multi-select menu entirely (only makes sense for a single message)
         data object Unsupported : MultiSelectSupport
-
-        // the provider natively handles the whole selection at once
         class Adapted(
             val isSupported: (List<MessageInfo>) -> Boolean,
             val onClick: (View, ChattingContext, List<MessageInfo>) -> Unit
@@ -78,12 +71,10 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
         val text: String, val drawable: Drawable,
         val imageVector: ImageVector,
         val isSupported: (MessageInfo) -> Boolean,
-        // multi-select behavior; defaults to Auto so existing single-message actions loop transparently
         val multiSelect: MultiSelectSupport = MultiSelectSupport.Auto,
         val onClick: (View, ChattingContext, MessageInfo) -> Unit
     )
 
-    // for clearer semantics; this simply compiles to Object in JVM bytecode
     @JvmInline
     value class ChattingContext(val instance: Any) {
         val activity: Activity
@@ -95,10 +86,19 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
 
     private const val TAG = "WeChatMessageContextMenuApi"
 
-    // id of the single merged entry shown when MergeChatMessageContextMenuItems is enabled
     private const val MERGED_MENU_ITEM_ID = 777000
 
     private val providers = mutableSetOf<IMenuItemsProvider>()
+
+    // ==========================================
+    // 效能優化：對長按菜單的回調進行全局反射緩存
+    // ==========================================
+    private var longClickListenerFieldCache: java.lang.reflect.Field? = null
+    private var chattingContextFieldCache: java.lang.reflect.Field? = null
+    private var cleanupFieldsCache: List<java.lang.reflect.Field>? = null
+    private val cleanupMethodCache = java.util.concurrent.ConcurrentHashMap<Class<*>, java.lang.reflect.Method>()
+    private var componentFieldCache: java.lang.reflect.Field? = null
+    private var componentChattingContextFieldCache: java.lang.reflect.Field? = null
 
     fun addProvider(provider: IMenuItemsProvider) {
         providers += provider
@@ -164,14 +164,7 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
         }
     }
 
-    // 只弱引用被长按的聊天条目 View：菜单被返回键取消时不会触发选中回调，
-    // 强引用会一路把 View → parent → ChattingUI 留到进程结束
     private var currentViewRef: WeakReference<View>? = null
-
-    // 用返回键/点外部关掉菜单时不会走选中回调，所以还要在菜单关闭时把记录清掉。
-    // 建菜单的对象持有长按监听器，长按监听器上有一个声明类型正好是
-    // PopupWindow.OnDismissListener 的字段，所有关闭路径最终都汇聚到它的 onDismiss()。
-    // 这是 Method 级别的 Hook，覆盖全部实例，因此只注册一次。
     private var menuDismissHooked = false
 
     private fun hookMenuDismissOnce(menuBuilder: Any) {
@@ -188,7 +181,6 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
             .firstFieldOrNull { type = PopupWindow.OnDismissListener::class }
             ?.get() ?: return
 
-        // 先置位，解析失败时也不要每次建菜单都重试并刷日志
         menuDismissHooked = true
 
         dismissListener.javaClass.reflekt()
@@ -199,66 +191,83 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
     }
 
     private fun getLongClickListenerFromOnSelectHandler(thisObject: Any): View.OnLongClickListener {
-        return thisObject.reflekt()
-            .firstField {
-                type {
-                    it isSubclassOf View.OnLongClickListener::class
-                }
-            }
-            .get() as View.OnLongClickListener
+        if (longClickListenerFieldCache == null) {
+            longClickListenerFieldCache = thisObject.reflekt()
+                .firstField {
+                    type {
+                        it isSubclassOf View.OnLongClickListener::class
+                    }
+                }.field.apply { isAccessible = true }
+        }
+        return longClickListenerFieldCache!!.get(thisObject) as View.OnLongClickListener
     }
 
     private fun getChattingContextFromLongClickListener(
         viewOnLongClickListener: View.OnLongClickListener
     ): ChattingContext {
-        val ctx = viewOnLongClickListener.reflekt()
-            .firstField {
-                type = WeMessageApi.classChattingContext.clazz
-                superclass()
-            }
-            .get()!!
+        if (chattingContextFieldCache == null) {
+            chattingContextFieldCache = viewOnLongClickListener.reflekt()
+                .firstField {
+                    type = WeMessageApi.classChattingContext.clazz
+                    superclass()
+                }.field.apply { isAccessible = true }
+        }
+        val ctx = chattingContextFieldCache!!.get(viewOnLongClickListener)!!
         return ChattingContext(ctx)
     }
 
     private fun finishMenuSelection(viewOnLongClickListener: View.OnLongClickListener) {
-        val cleanupFields = viewOnLongClickListener.reflekt().fields {
-            type { type ->
-                !type.isInterface &&
-                    JavaModifier.isAbstract(type.modifiers) &&
-                    type.declaredMethods.count { JavaModifier.isAbstract(it.modifiers) } == 1 &&
-                    type.declaredMethods.single { JavaModifier.isAbstract(it.modifiers) }.let {
-                        it.parameterCount == 0 && it.returnType == Void.TYPE
-                    }
+        if (cleanupFieldsCache == null) {
+            cleanupFieldsCache = viewOnLongClickListener.reflekt().fields {
+                type { type ->
+                    !type.isInterface &&
+                        JavaModifier.isAbstract(type.modifiers) &&
+                        type.declaredMethods.count { JavaModifier.isAbstract(it.modifiers) } == 1 &&
+                        type.declaredMethods.single { JavaModifier.isAbstract(it.modifiers) }.let {
+                            it.parameterCount == 0 && it.returnType == Void.TYPE
+                        }
+                }
+            }.map { it.field.apply { isAccessible = true } }
+        }
+        
+        val fields = cleanupFieldsCache!!
+        check(fields.size == 2) {
+            "expected two message menu cleanup callbacks, found ${fields.size}"
+        }
+        for (field in fields) {
+            val callback = field.get(viewOnLongClickListener) ?: continue
+            val callbackClass = callback.javaClass
+            val method = cleanupMethodCache.getOrPut(callbackClass) {
+                callback.reflekt().firstMethod {
+                    parameterCount = 0
+                    returnType = Void.TYPE
+                }.method.apply { isAccessible = true }
             }
-        }
-        check(cleanupFields.size == 2) {
-            "expected two message menu cleanup callbacks, found ${cleanupFields.size}"
-        }
-        for (field in cleanupFields) {
-            val callback = field.get() ?: continue
-            callback.reflekt().firstMethod {
-                parameterCount = 0
-                returnType = Void.TYPE
-            }.invoke()
+            method.invoke(callback)
         }
     }
 
     private fun bindMultiSelectButton(bar: LinearLayout, forwardListener: View.OnClickListener) {
-        // The forward listener directly owns ChattingMoreComponent. Its selected-message
-        // getter reads the live adapter selection and sorts it in the host's message order.
-        val component = forwardListener.reflekt().firstField {
-            type = methodMultiGetSelectedMessages.method.declaringClass
-        }.get()!!
-        val chattingContext = ChattingContext(component.reflekt().firstField {
-            type = WeMessageApi.classChattingContext.clazz
-            superclass()
-        }.get()!!)
+        if (componentFieldCache == null) {
+            componentFieldCache = forwardListener.reflekt().firstField {
+                type = methodMultiGetSelectedMessages.method.declaringClass
+            }.field.apply { isAccessible = true }
+        }
+        val component = componentFieldCache!!.get(forwardListener)!!
+        
+        if (componentChattingContextFieldCache == null) {
+            componentChattingContextFieldCache = component.reflekt().firstField {
+                type = WeMessageApi.classChattingContext.clazz
+                superclass()
+            }.field.apply { isAccessible = true }
+        }
+        val ctxInstance = componentChattingContextFieldCache!!.get(component)!!
+        val chattingContext = ChattingContext(ctxInstance)
 
         val button = bar.getTag(R.id.wekit_multi_select_button) as ImageView?
             ?: (bar.getChildAt(0).javaClass.reflekt().firstConstructor {
                 parameters(Context::class)
             }.newInstance(bar.context) as ImageView).apply {
-                // Use a fresh drawable: host WeImageButton changes its tint, alpha and callback.
                 setImageDrawable(ExtensionDrawable())
                 scaleType = ImageView.ScaleType.CENTER
                 setBackgroundResource(0)
@@ -317,7 +326,6 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
                     .filter { it.isSupported(msgInfoWrapper) }
 
                 if (MergeChatMessageContextMenuItems.isEnabled) {
-                    // collapse everything into a single "WeKit" entry backed by a Compose dialog
                     if (applicableItems.isNotEmpty()) {
                         addMenuItem.invoke(MERGED_MENU_ITEM_ID, "WeKit", ExtensionIcon)
                     }
@@ -334,7 +342,6 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
                 )
             }
 
-            // 放在最后，即使解析失败也不会影响菜单项注入
             try {
                 hookMenuDismissOnce(thisObject!!)
             } catch (ex: Throwable) {
@@ -343,7 +350,6 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
         }
 
         methodSelectMenuItem.hookBefore {
-            // 没有配对的建菜单回调(或 View 已被回收)时直接放行，交回微信自己处理
             val curView = currentViewRef?.get()
             currentViewRef = null
             if (curView == null) {
@@ -385,14 +391,12 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
         }
 
         methodMultiSetButtonListener.hookAfter {
-            // Host index 0 is forwarding; inserting a child does not change this semantic index.
             if (args[0] as Int == 0) {
                 bindMultiSelectButton(thisObject as LinearLayout, args[1] as View.OnClickListener)
             }
         }
         methodMultiRebuildButtons.hookAfter {
             val bar = thisObject as LinearLayout
-            // The constructor rebuilds before listeners are bound; later rebuilds reuse our button.
             val button = bar.getTag(R.id.wekit_multi_select_button) as? ImageView? ?: return@hookAfter
             attachMultiSelectButton(bar, button)
         }
@@ -406,8 +410,6 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
         }
     }
 
-    // shows every applicable provider item in one dialog; clicking a row dismisses the dialog
-    // and dispatches to that item's onClick, mirroring a native menu selection
     private fun showMergedMenuDialog(
         view: View,
         chattingContext: ChattingContext,
@@ -453,16 +455,12 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
         }
     }
 
-    // a single actionable row in the multi-select dialog, already resolved to a concrete action
     private class MultiSelectRow(
         val text: String,
         val imageVector: ImageVector,
         val onClick: () -> Unit
     )
 
-    // shows applicable provider items for a multi-message selection, split into two sections:
-    //   1. 已适配多选消息 — providers that natively handle the whole selection at once
-    //   2. 自动兼容多选消息 — single-message providers whose action is applied to every message
     private fun showMultiSelectMenuDialog(
         view: View,
         chattingContext: ChattingContext,
@@ -511,7 +509,6 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
                         ),
                     )
                 },
-                // The first section title already has its own top spacing.
                 textTopSpacing = 0.dp,
                 text = {
                     LazyColumn(Modifier.fillMaxWidth()) {
@@ -548,7 +545,6 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
     ) {
         SegmentedColumn(
             title = title,
-            // The dialog supplies the outer inset; SegmentedColumn spaces its own title.
             contentPadding = PaddingValues(0.dp),
             titlePadding = PaddingValues(start = 16.dp, top = 8.dp, bottom = 8.dp),
         ) {
@@ -573,7 +569,6 @@ object WeChatMessageContextMenuApi : ApiFeature(), IResolveDex {
 
     override fun onDisable() {
         currentViewRef = null
-        // Hook 已被 unhookAll 撤销，重新启用时需要允许再次注册
         menuDismissHooked = false
     }
 }

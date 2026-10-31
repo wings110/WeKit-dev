@@ -26,14 +26,6 @@ object WeChatInputBarApi : ApiFeature() {
     override val categoryIds = listOf(FeatureCategoryIds.API)
     override val descriptionRes = R.string.feature_we_chat_input_bar_api_description
 
-    /**
-     * 输入栏文本变化监听器。
-     *
-     * 每当用户输入文本发生变化时，所有已注册的监听器的 [onTextChanged] 方法会被调用。
-     *
-     * @param chatFooter 当前聊天页面的 ChatFooter 实例，可用于访问 [lastText], [context] 等属性。
-     * @param text 输入框当前的文本内容。
-     */
     fun interface IInputBarListener {
         fun onTextChanged(chatFooter: ChatFooter, text: String)
     }
@@ -43,34 +35,21 @@ object WeChatInputBarApi : ApiFeature() {
     private val listeners = CopyOnWriteArrayList<IInputBarListener>()
     private val hookedFooters = Collections.newSetFromMap(WeakHashMap<ChatFooter, Boolean>())
 
-    /**
-     * 注册一个输入栏监听器。
-     *
-     * 监听器的 [IInputBarListener.onTextChanged] 会在每次输入框文本变化时被调用。
-     * 重复注册同一个监听器实例不会生效。
-     */
+    // ==========================================
+    // 效能優化：對輸入欄文本監聽事件進行全局反射緩存
+    // ==========================================
+    private var inputEditTextExposedField: java.lang.reflect.Field? = null
+    private var addTextChangedListenerMethod: java.lang.reflect.Method? = null
+
     fun addListener(listener: IInputBarListener) {
         listeners.addIfAbsent(listener)
     }
 
-    /**
-     * 移除一个已注册的输入栏监听器。
-     */
     fun removeListener(listener: IInputBarListener) {
         listeners.remove(listener)
     }
 
     override fun onEnable() {
-        // Hook onAttachedToWindow — fires every time a chat is opened.
-        // f207261m (type fl5.i) is the real chat input, assigned in the constructor
-        // via findViewById(R.id.bkk) and is non-null by onAttachedToWindow.
-        //
-        // The previous approach used firstField { type = MMEditText::class } which
-        // found f207201b4 — the voice-to-text popup's EditText. That field is null
-        // until the user taps the mic button, so the hook silently did nothing.
-        //
-        // fl5.i is obfuscated and can't be referenced at compile time, so we locate
-        // the field at runtime: whichever non-null field value exposes addTextChangedListener.
         ChatFooter::class.java.reflekt()
             .firstMethod { name = "onAttachedToWindow"; parameterCount = 0 }
             .hookAfter {
@@ -78,15 +57,24 @@ object WeChatInputBarApi : ApiFeature() {
 
                 if (!hookedFooters.add(chatFooter)) return@hookAfter
 
-                val field = chatFooter.reflekt().firstField {
-                    type { clazz ->
-                        clazz.isInterface && clazz.declaredMethods.any { it.name == "addTextChangedListener" }
-                    }
-                }.get()!!
-                field.reflekt().firstMethod {
-                    name = "addTextChangedListener"
-                    superclass()
-                }.invoke(object : TextWatcher {
+                // 使用反射緩存避免每次打開對話時重新掃描 ChatFooter
+                if (inputEditTextExposedField == null) {
+                    inputEditTextExposedField = chatFooter.reflekt().firstField {
+                        type { clazz ->
+                            clazz.isInterface && clazz.declaredMethods.any { it.name == "addTextChangedListener" }
+                        }
+                    }.field.apply { isAccessible = true }
+                }
+                val fieldInstance = inputEditTextExposedField!!.get(chatFooter)!!
+                
+                if (addTextChangedListenerMethod == null) {
+                    addTextChangedListenerMethod = fieldInstance.reflekt().firstMethod {
+                        name = "addTextChangedListener"
+                        superclass()
+                    }.method.apply { isAccessible = true }
+                }
+                
+                addTextChangedListenerMethod!!.invoke(fieldInstance, object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                     override fun afterTextChanged(s: Editable?) {
@@ -101,7 +89,7 @@ object WeChatInputBarApi : ApiFeature() {
                     }
                 })
 
-                WeLogger.d(TAG, "attached text watcher to ${field.javaClass.name}")
+                WeLogger.d(TAG, "attached text watcher to ${fieldInstance.javaClass.name}")
             }
     }
 

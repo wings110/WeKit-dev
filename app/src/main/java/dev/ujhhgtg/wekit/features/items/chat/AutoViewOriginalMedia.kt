@@ -12,7 +12,9 @@ import dev.ujhhgtg.wekit.dexkit.dsl.dexClass
 import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.core.SwitchFeature
+import java.lang.reflect.Field
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import org.luckypray.dexkit.DexKitBridge
 
 object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
@@ -33,6 +35,18 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
     private val methodBindMediaGalleryChatLiveBottomBar by dexMethod()
 
     private val lastLivePhotoBindings = WeakHashMap<Any, Any>()
+
+    // ==========================================
+    // 性能优化：全局反射缓存区，避免主线程掉帧
+    // ==========================================
+    private val buttonFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
+    private val textViewFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
+    
+    private var videoOriginBindingField: Field? = null
+    private var videoOriginButtonField: Field? = null
+    
+    private var livePhotoBindingField: Field? = null
+    private var livePhotoTextControlField: Field? = null
 
     private val originalMediaKeywords = listOf(
         "查看原图", "Full Image", "View Full Image",
@@ -157,31 +171,50 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
         if (!methodUpdateMediaGalleryVideoOriginButton.isPlaceholder) {
             methodUpdateMediaGalleryVideoOriginButton.hookAfter {
                 if (args[1] as Boolean) return@hookAfter
+                val owner = thisObject!!
 
-                val binding = thisObject!!.reflekt().firstField {
-                    type { !it.isPrimitive }
-                }.get()!!
-                val originalVideoButton = binding.reflekt().firstField {
-                    type = Button::class
-                }.get() as Button
+                // 使用缓存读取
+                if (videoOriginBindingField == null) {
+                    videoOriginBindingField = owner.reflekt().firstField {
+                        type { !it.isPrimitive }
+                    }.field.apply { isAccessible = true }
+                }
+                val binding = videoOriginBindingField!!.get(owner) ?: return@hookAfter
+
+                if (videoOriginButtonField == null) {
+                    videoOriginButtonField = binding.reflekt().firstField {
+                        type = Button::class
+                    }.field.apply { isAccessible = true }
+                }
+                val originalVideoButton = videoOriginButtonField!!.get(binding) as? Button ?: return@hookAfter
+                
                 clickOriginalMediaButton(originalVideoButton)
             }
+            
             methodBindMediaGalleryChatLiveBottomBar.hookAfter {
                 val layer = thisObject!!
                 val bindContext = args[0]!!
                 if (lastLivePhotoBindings[layer] === bindContext) return@hookAfter
                 lastLivePhotoBindings[layer] = bindContext
 
-                val binding = layer.reflekt().firstField {
-                    type { candidate ->
-                        candidate.reflekt().fields {
-                            type = MEDIA_DOWNLOAD_TEXT_CLASS
-                        }.isNotEmpty()
-                    }
-                }.get()!!
-                val originalImageControl = binding.reflekt().firstField {
-                    type = MEDIA_DOWNLOAD_TEXT_CLASS
-                }.get() as View
+                // 使用缓存读取，解决极度耗时的深层反射遍历
+                if (livePhotoBindingField == null) {
+                    livePhotoBindingField = layer.reflekt().firstField {
+                        type { candidate ->
+                            candidate.reflekt().fields {
+                                type = MEDIA_DOWNLOAD_TEXT_CLASS
+                            }.isNotEmpty()
+                        }
+                    }.field.apply { isAccessible = true }
+                }
+                val binding = livePhotoBindingField!!.get(layer) ?: return@hookAfter
+
+                if (livePhotoTextControlField == null) {
+                    livePhotoTextControlField = binding.reflekt().firstField {
+                        type = MEDIA_DOWNLOAD_TEXT_CLASS
+                    }.field.apply { isAccessible = true }
+                }
+                val originalImageControl = livePhotoTextControlField!!.get(binding) as? View ?: return@hookAfter
 
                 originalImageControl.post {
                     if (lastLivePhotoBindings[layer] === bindContext &&
@@ -197,10 +230,18 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
     }
 
     private fun clickVisibleOriginalMediaButtons(owner: Any) {
-        owner.reflekt().fields {
-            type = Button::class
-        }.forEach {
-            clickOriginalMediaButton(it.get() as Button)
+        val ownerClass = owner.javaClass
+        // 缓存类的 Button 字段，避免重复反射
+        val fields = buttonFieldsCache.getOrPut(ownerClass) {
+            owner.reflekt().fields {
+                type = Button::class
+            }.map { it.field }.also { list ->
+                list.forEach { it.isAccessible = true }
+            }
+        }
+        fields.forEach { field ->
+            val button = field.get(owner) as? Button ?: return@forEach
+            clickOriginalMediaButton(button)
         }
     }
 
@@ -210,13 +251,24 @@ object AutoViewOriginalMedia : SwitchFeature(), IResolveDex {
         }
     }
 
-    private fun View.hasVisibleOriginalMediaLabel(): Boolean =
-        reflekt().fields {
-            type = TextView::class
-        }.any {
-            val textView = it.get() as TextView
-            textView.isVisible && textView.text.isOriginalMediaLabel()
+    private fun View.hasVisibleOriginalMediaLabel(): Boolean {
+        val clazz = this.javaClass
+        // 缓存类的 TextView 字段，避免重复反射
+        val fields = textViewFieldsCache.getOrPut(clazz) {
+            this.reflekt().fields {
+                type = TextView::class
+            }.map { it.field }.also { list ->
+                list.forEach { it.isAccessible = true }
+            }
         }
+        for (field in fields) {
+            val textView = field.get(this) as? TextView ?: continue
+            if (textView.isVisible && textView.text.isOriginalMediaLabel()) {
+                return true
+            }
+        }
+        return false
+    }
 
     private fun CharSequence.isOriginalMediaLabel(): Boolean =
         originalMediaKeywords.any { contains(it, ignoreCase = true) }

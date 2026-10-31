@@ -54,6 +54,12 @@ object WeChatInputBarMenuApi : ApiFeature(), IResolveDex {
     private const val TAG = "WeChatInputBarMenuApi"
     private val providers = mutableSetOf<IActionItemsProvider>()
 
+    // ==========================================
+    // 效能優化：對發送按鈕的 Listener 進行全局反射緩存
+    // ==========================================
+    private var listenerInfoFieldCache: java.lang.reflect.Field? = null
+    private var onClickListenerFieldCache: java.lang.reflect.Field? = null
+
     fun addProvider(provider: IActionItemsProvider) {
         providers += provider
     }
@@ -96,11 +102,23 @@ object WeChatInputBarMenuApi : ApiFeature(), IResolveDex {
      */
     fun performSend(chatFooter: ChatFooter) {
         val sendBtn = findSendButton(chatFooter)
-        val listenerInfo = sendBtn.reflekt().firstField {
-            name = "mListenerInfo"
-            superclass()
-        }.get()!!
-        val sendListener = listenerInfo.reflekt().firstField { name = "mOnClickListener" }.get()!!
+        
+        // 提取 View.ListenerInfo 的緩存
+        if (listenerInfoFieldCache == null) {
+            listenerInfoFieldCache = sendBtn.reflekt().firstField {
+                name = "mListenerInfo"
+                superclass()
+            }.field.apply { isAccessible = true }
+        }
+        val listenerInfo = listenerInfoFieldCache!!.get(sendBtn)!!
+
+        // 提取 mOnClickListener 的緩存
+        if (onClickListenerFieldCache == null) {
+            onClickListenerFieldCache = listenerInfo.reflekt().firstField { 
+                name = "mOnClickListener" 
+            }.field.apply { isAccessible = true }
+        }
+        val sendListener = onClickListenerFieldCache!!.get(listenerInfo)!!
 
         methodSendMessage.method.invoke(sendListener, sendBtn)
     }
