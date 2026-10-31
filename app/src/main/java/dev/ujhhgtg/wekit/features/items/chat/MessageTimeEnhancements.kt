@@ -265,19 +265,16 @@ object MessageTimeEnhancements : ClickableFeature(),
     }
 
     @SuppressLint("SetTextI18n")
+@SuppressLint("SetTextI18n")
     override fun onCreateView(
         param: HookParam,
         view: View
     ) {
-        val tag = view.tag ?: return
         val msgInfo = WeChatMessageViewApi.getMsgInfoFromParam(param)
 
-        val time = tag.reflekt()
-            .firstField {
-                name = "timeTV"
-                superclass()
-            }
-            .get() as? TextView? ?: return
+        // 性能修復：放棄耗時的反射，改為直接在視圖樹中尋找 TextView。
+        // 在微信聊天氣泡的最外層佈局中，通常第一個 TextView 就是顯示時間的組件。
+        val time = findTimeTextView(view) ?: return
 
         val nextGeneration = ((time.getTag(READ_RECEIPTS_BINDING_GENERATION_TAG) as? Long) ?: 0L) + 1L
         time.setTag(READ_RECEIPTS_BINDING_GENERATION_TAG, nextGeneration)
@@ -295,6 +292,55 @@ object MessageTimeEnhancements : ClickableFeature(),
             null
         }
         renderMessageTime(msgInfo, time, forceVisible = tracked, readReceiptCount = count)
+    }
+
+    // 輔助方法：高效查找時間 TextView
+    private fun findTimeTextView(root: View): TextView? {
+        // 大多數情況下，時間視圖的 ID 在微信的佈局 XML 中是有固定規律的，
+        // 或者它通常位於整個 Item 佈局的頂部（索引較靠前）。
+        // 我們使用 WeKit 已有的 findViewWhich 工具函數（或者自己實現一個簡單的 BFS/DFS）
+        // 來尋找這個 TextView。這裡我們採用最快的方式：
+        
+        // 嘗試通過已知的上下文 ID（如果可能的話，但這會隨版本變化）。
+        // 更穩定的做法是遍歷，因為單個 Item 的視圖樹並不深。
+        
+        var timeTv: TextView? = null
+        dev.ujhhgtg.wekit.ui.utils.findViewWhich(root) { child ->
+            // 微信的時間 TextView 通常是居中對齊或者具有特定的佈局參數。
+            // 但最簡單的是，它通常是佈局中*第一個*可見且包含日期的 TextView。
+            // 為了不影響現有邏輯，我們只要求它是 TextView 且之前被當作時間視圖使用過。
+            // 更精準的判斷：如果某個 TextView 已經被設置了我們的 TAG，那肯定就是它；
+            // 否則，我們嘗試獲取 tag 對象中名為 timeTV 的字段（僅作為回退機制，且緩存結果）
+            
+            if (child is TextView) {
+                // 優先使用我們自己的 TAG 標記來快速識別
+                if (child.getTag(READ_RECEIPTS_BINDING_GENERATION_TAG) != null) {
+                    timeTv = child
+                    return@findViewWhich true // 找到了，停止遍歷
+                }
+            }
+            false
+        }
+        
+        if (timeTv != null) return timeTv
+        
+        // 如果通過遍歷沒找到（可能是第一次綁定），則退回使用反射，但只做一次！
+        // 我們把反射的結果緩存到 View 本身，這樣下次就不用再反射了。
+        val tag = root.tag ?: return null
+        return try {
+            val tv = tag.reflekt()
+                .firstField {
+                    name = "timeTV"
+                    superclass()
+                }
+                .get() as? TextView
+                
+            // 給這個找到的 TextView 打上標記，以後遍歷時就能瞬間找到了
+            tv?.setTag(READ_RECEIPTS_BINDING_GENERATION_TAG, 0L)
+            tv
+        } catch (e: Exception) {
+            null
+        }
     }
 
     override fun onClick(context: ComponentActivity) {
