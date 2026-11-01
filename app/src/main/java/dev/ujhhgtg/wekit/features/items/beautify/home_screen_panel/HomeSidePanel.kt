@@ -407,12 +407,35 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
         private var attached = false
         private var pendingSyncFlags = 0
         private var syncPosted = false
-        private val parentLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            requestSync(SYNC_ALL)
+
+        // ==========================================
+        // 效能優化：增加對 View 尺寸的差異化對比緩存
+        // 避免在相同的寬高與位置下重複觸發高耗能佈局同步
+        // ==========================================
+        private var lastParentWidth = -1
+        private var lastParentHeight = -1
+        private var lastDecorWidth = -1
+        private var lastDecorHeight = -1
+        
+        private val parentLayoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val newWidth = right - left
+            val newHeight = bottom - top
+            if (newWidth != lastParentWidth || newHeight != lastParentHeight) {
+                lastParentWidth = newWidth
+                lastParentHeight = newHeight
+                requestSync(SYNC_ALL)
+            }
         }
-        private val decorLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            requestSync(SYNC_HIERARCHY or SYNC_GEOMETRY or SYNC_INSETS)
+        private val decorLayoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val newWidth = right - left
+            val newHeight = bottom - top
+            if (newWidth != lastDecorWidth || newHeight != lastDecorHeight) {
+                lastDecorWidth = newWidth
+                lastDecorHeight = newHeight
+                requestSync(SYNC_HIERARCHY or SYNC_GEOMETRY or SYNC_INSETS)
+            }
         }
+        
         private val syncRunnable = Runnable {
             syncPosted = false
             if (!attached) {
@@ -637,11 +660,6 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
             }
         }
 
-        /**
-         * contentWrapper 自己的 padding 不改变它的边界，因此这里得到的是微信祖先布局已经
-         * 留出的底部空间。使用布局坐标而不是屏幕坐标，避免侧栏动画的 scale/translation
-         * 被误算成系统栏补偿。
-         */
         private fun contentBottomGapToDecor(): Int {
             var bottom = contentWrapper.bottom
             var ancestor = contentWrapper.parent as View
@@ -652,11 +670,6 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
             return (decorRoot.height - bottom).coerceAtLeast(0)
         }
 
-        /**
-         * 8.0.65-8.0.69 把导航栏高度加在 LauncherUIBottomTabView 的直接 LinearLayout
-         * 子项上；8.0.74+ 的新 Edge2EdgeHelper 则可能直接加在底栏本身。两者都要计入
-         * 已有补偿，wrapper 只补剩余差值。
-         */
         private fun ViewGroup.directLinearLayout(): LinearLayout? {
             for (index in 0 until childCount) {
                 val child = getChildAt(index)
@@ -1180,6 +1193,10 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
             }
         }
 
+        // ==========================================
+        // 效能優化：針對 attachListener 進行防抖/過濾
+        // 避免不必要的視圖樹重建引發的佈局同步雪崩
+        // ==========================================
         private fun observeView(view: View, flags: Int) {
             if (observedViews.containsKey(view)) return
             val attachListener = object : View.OnAttachStateChangeListener {
@@ -1192,8 +1209,15 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
                     requestSync(SYNC_HIERARCHY or SYNC_INSETS)
                 }
             }
-            val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                requestSync(flags)
+            val layoutListener = View.OnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val newWidth = right - left
+                val newHeight = bottom - top
+                val oldWidth = oldRight - oldLeft
+                val oldHeight = oldBottom - oldTop
+                // 只有尺寸真正改變，或者位置發生位移時，才觸發佈局同步
+                if (newWidth != oldWidth || newHeight != oldHeight || left != oldLeft || top != oldTop) {
+                    requestSync(flags)
+                }
             }
             view.addOnAttachStateChangeListener(attachListener)
             view.addOnLayoutChangeListener(layoutListener)
