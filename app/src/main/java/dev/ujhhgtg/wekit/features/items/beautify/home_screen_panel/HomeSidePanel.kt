@@ -408,10 +408,6 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
         private var pendingSyncFlags = 0
         private var syncPosted = false
 
-        // ==========================================
-        // 效能優化：增加對 View 尺寸的差異化對比緩存
-        // 避免在相同的寬高與位置下重複觸發高耗能佈局同步
-        // ==========================================
         private var lastParentWidth = -1
         private var lastParentHeight = -1
         private var lastDecorWidth = -1
@@ -1193,10 +1189,6 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
             }
         }
 
-        // ==========================================
-        // 效能優化：針對 attachListener 進行防抖/過濾
-        // 避免不必要的視圖樹重建引發的佈局同步雪崩
-        // ==========================================
         private fun observeView(view: View, flags: Int) {
             if (observedViews.containsKey(view)) return
             val attachListener = object : View.OnAttachStateChangeListener {
@@ -1214,7 +1206,6 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
                 val newHeight = bottom - top
                 val oldWidth = oldRight - oldLeft
                 val oldHeight = oldBottom - oldTop
-                // 只有尺寸真正改變，或者位置發生位移時，才觸發佈局同步
                 if (newWidth != oldWidth || newHeight != oldHeight || left != oldLeft || top != oldTop) {
                     requestSync(flags)
                 }
