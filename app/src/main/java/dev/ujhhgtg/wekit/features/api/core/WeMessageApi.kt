@@ -596,7 +596,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
                 methodImgUploadFeatureServiceNewPathProbe.setDescriptor(
                     imageFeatureServiceNewPathProbes.single()
                 )
-                                methodImgUploadFeatureServiceSendImage.find(dexKit) {
+        methodImgUploadFeatureServiceSendImage.find(dexKit) {
                     matcher {
                         declaredClass {
                             usingEqStrings(
@@ -605,9 +605,11 @@ object WeMessageApi : ApiFeature(), IResolveDex {
                                 "params",
                             )
                         }
-                        // 增加精确的参数类型和返回值限定，彻底排除桥接/合成方法
-                        paramTypes(classImageTask.data.name)
-                        returnType = "kotlinx.coroutines.flow.Flow"
+                        // 1. 精确限定只能有一个参数
+                        paramCount(1)
+                        // 2. 必须且只能是真正的非合成方法 (排除编译器自动生成的桥接方法如 a, b)
+                        modifiers = Modifier.PUBLIC
+                        // 3. 方法体必须包含参数名检查字符串
                         usingEqStrings("params")
                     }
                 }
