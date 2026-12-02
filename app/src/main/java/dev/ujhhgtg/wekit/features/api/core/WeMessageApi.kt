@@ -596,7 +596,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
                 methodImgUploadFeatureServiceNewPathProbe.setDescriptor(
                     imageFeatureServiceNewPathProbes.single()
                 )
-        methodImgUploadFeatureServiceSendImage.find(dexKit) {
+                val sendImageMatches = dexKit.findMethod {
                     matcher {
                         declaredClass {
                             usingEqStrings(
@@ -605,14 +605,21 @@ object WeMessageApi : ApiFeature(), IResolveDex {
                                 "params",
                             )
                         }
-                        // 1. 精确限定只能有一个参数
-                        paramCount(1)
-                        // 2. 必须且只能是真正的非合成方法 (排除编译器自动生成的桥接方法如 a, b)
-                        modifiers = Modifier.PUBLIC
-                        // 3. 方法体必须包含参数名检查字符串
+                        paramTypes(classImageTask.data.name)
                         usingEqStrings("params")
                     }
                 }
+                val sendImageTarget = sendImageMatches.singleOrNull()
+                    ?: sendImageMatches.firstOrNull {
+                        Modifier.isPublic(it.modifiers) &&
+                            it.returnTypeName.contains("flow", ignoreCase = true)
+                    }
+                    ?: sendImageMatches.firstOrNull { Modifier.isPublic(it.modifiers) }
+                    ?: error(
+                        "expected one MsgImgFeatureService sendImage method, found ${sendImageMatches.size}: " +
+                            sendImageMatches.joinToString { it.descriptor }
+                    )
+                methodImgUploadFeatureServiceSendImage.setDescriptor(sendImageTarget)
                 methodAppInfoSetAppId.find(dexKit) {
                     matcher {
                         declaredClass {
