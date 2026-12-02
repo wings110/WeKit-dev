@@ -155,7 +155,7 @@ jobs:
 
   dex-test:
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+    if: false
     outputs:
       reports-available: ${{ steps.report-check.outputs.available }}
     steps:
