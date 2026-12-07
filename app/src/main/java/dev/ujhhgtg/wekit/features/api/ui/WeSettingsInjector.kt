@@ -36,7 +36,6 @@ import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.reflection.bool
 import dev.ujhhgtg.wekit.utils.reflection.int
 import org.luckypray.dexkit.DexKitBridge
-import org.luckypray.dexkit.query.enums.StringMatchType
 import java.lang.reflect.Modifier
 
 object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputBarListener {
@@ -55,22 +54,20 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
         matcher {
             usingEqStrings("Repairer_Setting")
 
-            superClass {
-                usingEqStrings("type")
+            addMethod {
+                paramCount = 0
+                returnType = "java.util.Map"
             }
         }
     }
     private val classBaseSettingItem by dexClass(allowFailure = true) {
         matcher {
+            modifiers = Modifier.ABSTRACT
             usingEqStrings("", "activity", "context", "intent")
 
             addMethod {
                 name = "<init>"
                 paramTypes("androidx.appcompat.app.AppCompatActivity")
-            }
-
-            addInterface {
-                className("com.tencent.mm.plugin.newtips.model", StringMatchType.StartsWith)
             }
         }
     }
@@ -245,7 +242,7 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
 
         runCatching {
             injectModern()
-        }.onFailure { WeLogger.w(TAG, "failed to inject into modern settings") }
+        }.onFailure { WeLogger.w(TAG, "failed to inject into modern settings", it) }
     }
 
     override fun onDisable() {
