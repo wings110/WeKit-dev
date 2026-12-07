@@ -68,10 +68,12 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
     private val methodOnItemSelected by dexMethod {
         searchPackages("com.tencent.mm.plugin.sns.ui.listener")
         matcher {
+            paramCount(2)
+            paramTypes("android.view.MenuItem", "int")
+            returnType(Void.TYPE)
             usingStrings(
                 "delete comment fail!!! snsInfo is null",
-                "send photo fail, mediaObj is null",
-                "mediaObj is null, send failed!"
+                "com.tencent.mm.plugin.sns.ui.listener.TimeLineMMMenuItemSelectedListener"
             )
         }
     }

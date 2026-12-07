@@ -78,8 +78,9 @@ object SkipRewardedAds : SwitchFeature(), IResolveDex {
     // 真正的 SDK 注入点: loadLibFiles 读到的脚本文本在这里被编译/求值。
     // e3.h(f9, jsruntime.t, path, name, version, ctxId, script, i3, b3)
     private val methodInjectLibScript by dexMethod {
-        searchPackages("com.tencent.mm.plugin.appbrand.utils")
         matcher {
+            paramCount = 9
+            returnType = "void"
             usingEqStrings("MicroMsg.JsValidationInjector", "hy: injecting file %s")
         }
     }

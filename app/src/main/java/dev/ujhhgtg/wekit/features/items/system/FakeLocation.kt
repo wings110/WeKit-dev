@@ -57,8 +57,10 @@ object FakeLocation : ClickableFeature(), IResolveDex {
     }
     private val methodDefaultManager by dexMethod {
         matcher {
-            name = "onLocationChanged"
-            usingEqStrings("MicroMsg.DefaultTencentLocationManager", "[mlocationListener]error:%d, reason:%s")
+            usingEqStrings(
+                "MicroMsg.DefaultTencentLocationManager",
+                "[mlocationListener]error:%d, reason:%s"
+            )
         }
     }
 
@@ -85,11 +87,16 @@ object FakeLocation : ClickableFeature(), IResolveDex {
     private var wechatPickerHooked = false
 
     override fun onEnable() {
-        listOf(methodListener, methodListenerWgs84, methodDefaultManager).forEach {
+        listOf(methodListener, methodListenerWgs84).forEach {
             it.hookBefore {
                 val tencentLocation = args[0]
                 hookTencentLocation(tencentLocation)
             }
+        }
+
+        methodDefaultManager.hookBefore {
+            val tencentLocation = if (args.size >= 5) args[1] else args[0]
+            hookTencentLocation(tencentLocation)
         }
 
         WeChatInputBarMenuApi.methodAppGridGetView.hookAfter {

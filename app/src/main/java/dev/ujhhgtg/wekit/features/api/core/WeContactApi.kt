@@ -101,14 +101,12 @@ object WeContactApi : ApiFeature(), IResolveDex {
         }
 
     private val ctorNetSceneVerifyUser by dexConstructor {
-        searchPackages("com.tencent.mm.pluginsdk.model")
         matcher {
             usingEqStrings("MicroMsg.NetSceneVerifyUser.dkverify", "getLabelIdList, %s")
         }
     }
 
     private val ctorNetSceneVerifyUserProbe by dexConstructor {
-        searchPackages("com.tencent.mm.pluginsdk.model")
         matcher {
             declaredClass {
                 usingEqStrings(

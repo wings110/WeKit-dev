@@ -87,7 +87,16 @@ object RemoveCustomStickersLimit : SwitchFeature(), IResolveDex {
             declaredClass {
                 usingEqStrings("uninstallEmoticon Failed to send net scene: ")
             }
-            usingEqStrings("custom_full")
+            returnType = "boolean"
+            paramTypes(
+                "android.content.Context",
+                "java.lang.String",
+                "java.lang.String",
+                "int",
+                "int",
+                "boolean",
+            )
+            usingNumbers(1000000)
         }
     }
 

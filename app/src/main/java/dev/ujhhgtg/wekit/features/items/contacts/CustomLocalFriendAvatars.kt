@@ -135,7 +135,6 @@ object CustomLocalFriendAvatars : ClickableFeature(), IContactInfoProvider, IRes
     }
 
     private val classAvatarDrawable by dexClass {
-        searchPackages("com.tencent.mm.feature.avatar")
         matcher {
             usingEqStrings("MicroMsg.AvatarDrawable", "imageView is null", "?access_token=")
         }
