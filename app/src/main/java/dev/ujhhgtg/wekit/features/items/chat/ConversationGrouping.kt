@@ -400,8 +400,13 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
         methodRecyclerSubmitUiChange.hookBefore {
             if (!recyclerLists.contains(thisObject)) return@hookBefore
             val pendingData = args[0]!!
+            val target = if (!fieldRecyclerPendingWrapper.isPlaceholder) {
+                fieldRecyclerPendingWrapper.field.get(pendingData) ?: return@hookBefore
+            } else {
+                pendingData
+            }
             @Suppress("UNCHECKED_CAST")
-            val rows = fieldRecyclerPendingItems.field.get(pendingData) as MutableList<Any>
+            val rows = fieldRecyclerPendingItems.field.get(target) as MutableList<Any>
             filterRecyclerRows(rows)
         }
     }
@@ -780,6 +785,8 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
 
     private val methodRecyclerSubmitUiChange by dexMethod()
 
+    private val fieldRecyclerPendingWrapper by dexField(allowFailure = true)
+
     private val fieldRecyclerPendingItems by dexField()
 
     private val fieldRecyclerMvvmList by dexField()
@@ -803,6 +810,7 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
             classRecyclerRow.setPlaceholderDescriptor(true, reason)
             fieldRecyclerRowConversation.setPlaceholderDescriptor(true, reason)
             methodRecyclerSubmitUiChange.setPlaceholderDescriptor(true, reason)
+            fieldRecyclerPendingWrapper.setPlaceholderDescriptor(true, reason)
             fieldRecyclerPendingItems.setPlaceholderDescriptor(true, reason)
             fieldRecyclerMvvmList.setPlaceholderDescriptor(true, reason)
             methodRecyclerRefreshAll.setPlaceholderDescriptor(true, reason)
@@ -871,16 +879,48 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
                 )
             }
         }
-        fieldRecyclerPendingItems.find(dexKit) {
+        val submitParamType = methodRecyclerSubmitUiChange.data.paramTypeNames.single()
+        val directPendingItems = dexKit.findField {
             matcher {
-                declaredClass(methodRecyclerSubmitUiChange.data.paramTypeNames.single())
+                declaredClass(submitParamType)
                 type = "java.util.List"
                 addReadMethod {
                     declaredClass(methodRecyclerSubmitUiChange.data.declaredClassName)
-                    paramTypes(methodRecyclerSubmitUiChange.data.paramTypeNames.single())
+                    paramTypes(submitParamType)
                     usingEqStrings("submitUIChange callback:", " currentDataListVersion:")
                 }
             }
+        }.singleOrNull()
+
+        if (directPendingItems != null) {
+            fieldRecyclerPendingWrapper.setPlaceholderDescriptor(true, "direct pending data")
+            fieldRecyclerPendingItems.setDescriptor(directPendingItems)
+        } else {
+            val wrapperFields = dexKit.getClassData(submitParamType)!!.fields.filter { field ->
+                !field.typeName.startsWith("java.") &&
+                    field.typeName !in setOf("boolean", "byte", "short", "int", "long", "float", "double", "char")
+            }
+            val resolved = wrapperFields.mapNotNull { wrapperField ->
+                val itemsField = dexKit.findField {
+                    matcher {
+                        declaredClass(wrapperField.typeName)
+                        type = "java.util.List"
+                        addReadMethod {
+                            declaredClass(methodRecyclerSubmitUiChange.data.declaredClassName)
+                            paramTypes(submitParamType)
+                            usingEqStrings("submitUIChange callback:", " currentDataListVersion:")
+                        }
+                    }
+                }.singleOrNull()
+                itemsField?.let { wrapperField to it }
+            }
+            require(resolved.size == 1) {
+                "expected one pending items wrapper/field for $submitParamType, found: " +
+                    resolved.joinToString { "${it.first.descriptor} -> ${it.second.descriptor}" }
+            }
+            val (wrapperField, itemsField) = resolved.single()
+            fieldRecyclerPendingWrapper.setDescriptor(wrapperField)
+            fieldRecyclerPendingItems.setDescriptor(itemsField)
         }
         methodRecyclerRefreshAll.find(dexKit) {
             matcher {
