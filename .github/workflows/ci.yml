@@ -141,17 +141,78 @@ jobs:
           done
           ls -1 dist/mapping || echo "(no mappings — unsigned PR build without minify?)"
 
-      - name: Upload Release APKs
+      # 生成 update.json（放在 build 里，供后续上传 Release 使用）
+      - name: Generate update.json
+        run: |
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          GIT_HASH=$(git rev-parse --short HEAD)
+
+          mkdir -p dist/release
+          cat > dist/release/update.json <<EOF
+          {
+            "versionCode": ${COMMIT_COUNT},
+            "versionName": "git+${GIT_HASH}",
+            "commit": "${GIT_HASH}"
+          }
+          EOF
+
+          echo "Generated update.json:"
+          cat dist/release/update.json
+
+      # 仅在 master push 时直接上传到 CI Release，完全绕开 Artifact 配额
+      - name: Upload APKs to CI release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          {
+            echo "本 Release 始终包含最新的 CI 构建产物, 便于未登录 GitHub 的用户下载模块或模块内置更新器更新"
+            echo ""
+            echo "提交 SHA: \`${COMMIT_SHA}\`"
+            echo ""
+            echo "提交消息:"
+            echo '```'
+            echo "${COMMIT_MESSAGE}"
+            echo '```'
+          } > "$RUNNER_TEMP/ci-notes.md"
+
+          if gh release view CI --repo ${{ github.repository }} >/dev/null 2>&1; then
+            gh release edit CI \
+              --repo ${{ github.repository }} \
+              --title "CI" \
+              --notes-file "$RUNNER_TEMP/ci-notes.md"
+          else
+            gh release create CI \
+              --repo ${{ github.repository }} \
+              --title "CI" \
+              --notes-file "$RUNNER_TEMP/ci-notes.md"
+          fi
+
+          cp -v dist/release/update.json dist/apk/update.json
+          gh release upload CI \
+            --repo ${{ github.repository }} \
+            dist/apk/*.apk \
+            dist/apk/update.json \
+            --clobber
+
+      # Artifact 仅作为辅助备份；配额满时不让整个 job 失败
+      - name: Upload Release APKs (artifact, best-effort)
         uses: actions/upload-artifact@v7
+        continue-on-error: true
         with:
           name: wekit-apk
           path: dist/apk/*.apk
+          retention-days: 1
 
-      - name: Upload Release Obfuscation Mapping
+      - name: Upload Release Obfuscation Mapping (artifact, best-effort)
         uses: actions/upload-artifact@v7
+        continue-on-error: true
         with:
           name: wekit-mapping
           path: dist/mapping/*.txt
+          retention-days: 1
 
   dex-test:
     runs-on: ubuntu-latest
@@ -617,6 +678,9 @@ jobs:
   release-ci:
     needs: build
     runs-on: ubuntu-latest
+    # build 里已经直接把 APK 传到 CI Release 了；这里仅保留一个轻量的收尾 job，
+    # 用于在 build 成功时确保 CI Release 存在（极端情况下 build 里的上传步骤被跳过时兜底）。
+    # 若你希望完全去掉这个 job，也可以直接删除，release 已由 build job 负责。
     if: ${{ always() && needs.build.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     permissions:
       contents: write
@@ -626,31 +690,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          submodules: recursive
 
-      - name: Download APK artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: wekit-apk
-          path: artifacts
-
-      - name: Generate update.json
-        run: |
-          COMMIT_COUNT=$(git rev-list --count HEAD)
-          GIT_HASH=$(git rev-parse --short HEAD)
-
-          cat > artifacts/update.json <<EOF
-          {
-            "versionCode": ${COMMIT_COUNT},
-            "versionName": "git+${GIT_HASH}",
-            "commit": "${GIT_HASH}"
-          }
-          EOF
-
-          echo "Generated update.json:"
-          cat artifacts/update.json
-
-      - name: Create or update CI release on WeKit
+      - name: Ensure CI release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_SHA: ${{ github.sha }}
@@ -667,7 +708,6 @@ jobs:
             echo '```'
           } > "$RUNNER_TEMP/ci-notes.md"
 
-          # 用 edit + upload --clobber 代替 delete/create,避免 tag 抖动并保留历史
           if gh release view CI --repo ${{ github.repository }} >/dev/null 2>&1; then
             gh release edit CI \
               --repo ${{ github.repository }} \
@@ -679,8 +719,3 @@ jobs:
               --title "CI" \
               --notes-file "$RUNNER_TEMP/ci-notes.md"
           fi
-
-          gh release upload CI \
-            --repo ${{ github.repository }} \
-            artifacts/* \
-            --clobber
