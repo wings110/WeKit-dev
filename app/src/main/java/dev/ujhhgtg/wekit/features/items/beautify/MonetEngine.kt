@@ -68,16 +68,24 @@ object MonetEngine : ApiFeature() {
             return
         }
 
-        "com.tencent.mm.ui.widget.MMSwitchBtn".toClass().constructors.forEach {
+        val primary = primaryColor
+        val onPrimary = onPrimaryColor
+
+        val switchBtnClass = "com.tencent.mm.ui.widget.MMSwitchBtn".toClass()
+        val switchBtnIntFields = switchBtnClass.reflekt()
+            .fields {
+                type = Int::class
+                superclass()
+            }.map { it.self.apply { isAccessible = true } }
+
+        switchBtnClass.constructors.forEach {
             it.hookAfter {
-                thisObject!!.reflekt()
-                    .fields {
-                        type = Int::class
-                        superclass()
-                    }.forEach { field ->
-                        if (field.get()!! as Int == DEFAULT_COLOR)
-                            field.set(primaryColor)
+                val target = thisObject!!
+                for (field in switchBtnIntFields) {
+                    if (field.getInt(target) == DEFAULT_COLOR) {
+                        field.setInt(target, primary)
                     }
+                }
             }
         }
 
@@ -88,14 +96,14 @@ object MonetEngine : ApiFeature() {
             .hookBefore {
                 val color = args[0] as Int
                 if (color != DEFAULT_COLOR) return@hookBefore
-                args[0] = primaryColor
+                args[0] = primary
             }
 
         // ColorDrawable draws via Canvas.drawColor (not Paint.setColor), so it needs its own swap.
         View::class.reflekt().firstMethod { name = "setBackgroundDrawable" }.hookBefore {
             val drawable = args[0] as? Drawable? ?: return@hookBefore
             if (drawable is ColorDrawable && drawable.color == DEFAULT_COLOR) {
-                drawable.color = primaryColor
+                drawable.color = primary
             }
         }
 
@@ -105,8 +113,8 @@ object MonetEngine : ApiFeature() {
         View::class.reflekt().firstMethod { name = "onFinishInflate" }.hookAfter {
             val button = thisObject as? Button ?: return@hookAfter
             if (button.background?.hasBrandGreen() == true) {
-                button.setTextColor(onPrimaryColor)
-                button.backgroundTintList = ColorStateList.valueOf(primaryColor)
+                button.setTextColor(onPrimary)
+                button.backgroundTintList = ColorStateList.valueOf(primary)
             }
         }
 
@@ -118,7 +126,7 @@ object MonetEngine : ApiFeature() {
             val editText = thisObject as? EditText? ?: return@hookAfter
             editText.apply {
                 textCursorDrawable?.apply {
-                    setTint(primaryColor)
+                    setTint(primary)
                     editText.textCursorDrawable = this
                 }
 
@@ -126,7 +134,7 @@ object MonetEngine : ApiFeature() {
                 val handle = textSelectHandle ?: return@apply
                 handle.mutate()
                 setTextSelectHandle(handle)
-                textSelectHandle!!.setTint(primaryColor)
+                textSelectHandle!!.setTint(primary)
             }
         }
     }

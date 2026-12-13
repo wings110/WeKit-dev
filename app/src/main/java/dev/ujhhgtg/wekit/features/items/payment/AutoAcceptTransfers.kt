@@ -56,6 +56,7 @@ object AutoAcceptTransfers : ClickableFeature(), WeDatabaseListenerApi.IInsertLi
     }
 
     private val PAY_SUBTYPE_REGEX = Regex("<paysubtype.*?(\\d+)</paysubtype>")
+    private val FEEDESC_AMOUNT_REGEX = Regex("\\d+(?:\\.\\d{1,2})?")
 
     private fun parsePaySubtypeFromXml(xml: String): String? {
         return runCatching {
@@ -154,7 +155,7 @@ object AutoAcceptTransfers : ClickableFeature(), WeDatabaseListenerApi.IInsertLi
     }
 
     private fun parseFeedescCents(feedesc: String): Long? {
-        val amount = Regex("\\d+(?:\\.\\d{1,2})?").find(feedesc)?.value ?: return null
+        val amount = FEEDESC_AMOUNT_REGEX.find(feedesc)?.value ?: return null
         return runCatching {
             BigDecimal(amount)
                 .movePointRight(2)
