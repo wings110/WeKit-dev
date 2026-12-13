@@ -11,7 +11,10 @@ import dev.ujhhgtg.wekit.features.core.ApiFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.WeLogger
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.WeakHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -40,6 +43,20 @@ object WeChatMessageViewApi : ApiFeature(), IResolveDex {
         Collections.synchronizedMap(WeakHashMap<View, MessageInfo>())
     private val attachStateListeners =
         Collections.synchronizedMap(WeakHashMap<View, View.OnAttachStateChangeListener>())
+    private val holderViewFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val chattingContextFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val chattingDataAdapterFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val adapterGetItemMethodCache = ConcurrentHashMap<Class<*>, Method>()
+
+    private fun getHolderView(holder: Any): View {
+        val field = holderViewFieldCache.computeIfAbsent(holder.javaClass) { clazz ->
+            clazz.reflekt().firstField {
+                type = View::class
+                superclass()
+            }.self.apply { isAccessible = true }
+        }
+        return field.get(holder)!! as View
+    }
 
     fun addListener(listener: ICreateViewListener) {
         if (!listeners.contains(listener)) {
@@ -89,12 +106,7 @@ object WeChatMessageViewApi : ApiFeature(), IResolveDex {
     override fun onEnable() {
         methodChatItemOnBindView.hookAfter {
             val holder = args[0]!!
-            val view = holder.reflekt()
-                .firstField {
-                    type = View::class
-                    superclass()
-                }
-                .get()!! as View
+            val view = getHolderView(holder)
             val message = getMsgInfoFromParam(this)
             ensureAttachStateListener(view)
 
@@ -121,12 +133,7 @@ object WeChatMessageViewApi : ApiFeature(), IResolveDex {
 
         methodChatItemOnViewRecycled.hookBefore {
             val holder = args[0]!!
-            val view = holder.reflekt()
-                .firstField {
-                    type = View::class
-                    superclass()
-                }
-                .get()!! as View
+            val view = getHolderView(holder)
             val message = synchronized(currentBindings) { currentBindings[view] } ?: return@hookBefore
             dispatchLifecycle { it.onMessageViewRecycled(view, message) }
             synchronized(currentBindings) {
@@ -165,9 +172,13 @@ object WeChatMessageViewApi : ApiFeature(), IResolveDex {
     }
 
     fun getChattingContextFromParam(param: HookParam): Any {
-        return param.thisObject!!.reflekt()
-            .firstField { type = WeMessageApi.classChattingContext.clazz }
-            .get()!!
+        val target = param.thisObject!!
+        val field = chattingContextFieldCache.computeIfAbsent(target.javaClass) { clazz ->
+            clazz.reflekt()
+                .firstField { type = WeMessageApi.classChattingContext.clazz }
+                .self.apply { isAccessible = true }
+        }
+        return field.get(target)!!
     }
 
     /** Returns every (view, message) pair currently bound whose message satisfies [matcher]. */
@@ -183,13 +194,20 @@ object WeChatMessageViewApi : ApiFeature(), IResolveDex {
         synchronized(currentBindings) { currentBindings[view] }
 
     fun getMsgInfoFromParam(param: HookParam): MessageInfo {
-        val chattingDataAdapter = param.thisObject!!.reflekt()
-            .firstField { type = WeMessageApi.classChattingDataAdapter.clazz }
-            .get()!!
+        val target = param.thisObject!!
+        val adapterField = chattingDataAdapterFieldCache.computeIfAbsent(target.javaClass) { clazz ->
+            clazz.reflekt()
+                .firstField { type = WeMessageApi.classChattingDataAdapter.clazz }
+                .self.apply { isAccessible = true }
+        }
+        val chattingDataAdapter = adapterField.get(target)!!
+        val getItemMethod = adapterGetItemMethodCache.computeIfAbsent(chattingDataAdapter.javaClass) { clazz ->
+            clazz.reflekt()
+                .firstMethod { name = "getItem" }
+                .self.apply { isAccessible = true }
+        }
         val msgId = param.args[2] as Int
-        val msgInfo = chattingDataAdapter.reflekt()
-            .firstMethod { name = "getItem" }
-            .invoke(msgId)!!
+        val msgInfo = getItemMethod.invoke(chattingDataAdapter, msgId)!!
         return MessageInfo(msgInfo)
     }
 }

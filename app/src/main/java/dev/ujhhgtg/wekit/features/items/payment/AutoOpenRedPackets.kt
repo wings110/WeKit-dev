@@ -417,11 +417,14 @@ object AutoOpenRedPackets : ClickableFeature(), WeDatabaseListenerApi.IInsertLis
         return classOpenLuckyMoneyUnion.clazz.createInstance(*args.toTypedArray())
     }
 
+    private val xmlParamRegexCache = ConcurrentHashMap<String, Pair<Regex, Regex>>()
+
     private fun extractXmlParam(xml: String, tag: String): String {
-        val pattern = "<$tag><!\\[CDATA\\[(.*?)]]></$tag>".toRegex()
+        val (pattern, patternSimple) = xmlParamRegexCache.computeIfAbsent(tag) {
+            Regex("<$it><!\\[CDATA\\[(.*?)]]></$it>") to Regex("<$it>(.*?)</$it>")
+        }
         val match = pattern.find(xml)
         if (match != null) return match.groupValues[1]
-        val patternSimple = "<$tag>(.*?)</$tag>".toRegex()
         val matchSimple = patternSimple.find(xml)
         return matchSimple?.groupValues?.get(1) ?: ""
     }

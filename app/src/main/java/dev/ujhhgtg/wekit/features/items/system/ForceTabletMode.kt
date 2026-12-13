@@ -72,7 +72,9 @@ object ForceTabletMode : SwitchFeature(), IResolveDex {
 
     override fun onEnable() {
         methodIsTablet.hookAfter {
-            result = !Throwable().stackTraceToString().contains("com.tencent.mm.pluginsdk.ui.chat")
+            result = Throwable().stackTrace.none {
+                it.className.startsWith("com.tencent.mm.pluginsdk.ui.chat")
+            }
         }
 
 //        methodIsTablet2.hookBefore {

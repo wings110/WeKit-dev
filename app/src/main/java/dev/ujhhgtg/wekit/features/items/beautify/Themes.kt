@@ -2817,7 +2817,7 @@ object Themes : ClickableFeature(), IResolveDex {
         val popupClass = classMmPopupWindow.clazz
         popupClass.reflekt().firstMethod { name = "setBackgroundDrawable" }.hookBefore {
             val stackContains = Thread.currentThread().stackTrace.any {
-                it.toString().contains("onOptionsItemSelected")
+                it.methodName == "onOptionsItemSelected"
             }
             if (stackContains) {
                 themedDrawable("home/plus_menu_background.png")?.let { args[0] = it }
@@ -2962,7 +2962,7 @@ object Themes : ClickableFeature(), IResolveDex {
         }
     }
 
-    private val SPECIFIC_ACTIVITIES = listOf(
+    private val SPECIFIC_ACTIVITIES = setOf(
         "com.tencent.mm.plugin.setting.ui.setting.ColorfulChatroomQRCodeUI",
         "com.tencent.mm.chatroom.ui.ModRemarkRoomNameUI",
         "com.tencent.mm.ui.chatting.search.multi.FTSChattingConvMultiTabUI",

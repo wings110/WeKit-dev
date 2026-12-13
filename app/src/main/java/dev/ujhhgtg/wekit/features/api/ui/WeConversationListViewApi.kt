@@ -25,7 +25,10 @@ import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.android.runOnUiThread
 import org.luckypray.dexkit.DexKitBridge
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.util.concurrent.ConcurrentHashMap
 import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -75,6 +78,8 @@ object WeConversationListViewApi : ApiFeature(), IResolveDex {
     private var latestAdapter: WeakReference<Any>? = null
     private var latestContainer: WeakReference<View>? = null
     private var latestBackend: Backend? = null
+    private val holderItemViewFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val notifyDataSetChangedMethodCache = ConcurrentHashMap<Class<*>, Method>()
 
     val methodLegacyGetView by dexMethod(allowFailure = true) {
         searchPackages("com.tencent.mm.ui.conversation")
@@ -376,11 +381,14 @@ object WeConversationListViewApi : ApiFeature(), IResolveDex {
     }
 
     fun notifyAdapterChanged(adapter: Any) {
-        adapter.reflekt().firstMethod {
-            name = "notifyDataSetChanged"
-            parameterCount = 0
-            superclass()
-        }.invoke()
+        val method = notifyDataSetChangedMethodCache.computeIfAbsent(adapter.javaClass) { clazz ->
+            clazz.reflekt().firstMethod {
+                name = "notifyDataSetChanged"
+                parameterCount = 0
+                superclass()
+            }.self.apply { isAccessible = true }
+        }
+        method.invoke(adapter)
     }
 
     fun currentAdapter(): Any? = latestAdapter?.get()
@@ -433,7 +441,13 @@ object WeConversationListViewApi : ApiFeature(), IResolveDex {
         methodRecyclerConversationBind.hookAfter {
             val holder = args[0]!!
             val adapter = fieldRecyclerHolderAdapter.field.get(holder)!!
-            val row = holder.reflekt().getField("itemView", true) as View
+            val itemViewField = holderItemViewFieldCache.computeIfAbsent(holder.javaClass) { clazz ->
+                clazz.reflekt().firstField {
+                    name = "itemView"
+                    superclass()
+                }.self.apply { isAccessible = true }
+            }
+            val row = itemViewField.get(holder) as View
             val recyclerView = fieldRecyclerHolderView.field.get(holder) as View?
             updateActiveBinding(adapter, recyclerView, Backend.RECYCLER_VIEW)
             dispatchBinding(this, row, adapter, args[2] as Int, Backend.RECYCLER_VIEW)

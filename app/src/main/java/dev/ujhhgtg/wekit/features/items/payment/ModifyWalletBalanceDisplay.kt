@@ -48,7 +48,9 @@ import dev.ujhhgtg.wekit.utils.reflection.bool
 import dev.ujhhgtg.wekit.utils.reflection.float
 import dev.ujhhgtg.wekit.utils.reflection.long
 import dev.ujhhgtg.wekit.utils.reflection.void
+import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.ArrayDeque
@@ -109,6 +111,13 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
     private val amountState = WeakHashMap<View, AmountTextState>()
     private val expressionCache = mutableMapOf<Target, Pair<String, DecimalExpression>>()
     private lateinit var tickerSetText: Method
+    private lateinit var tickerGetText: Method
+    private val mallCellFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val animatorFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val noAnimatorFieldClasses = ConcurrentHashMap.newKeySet<Class<*>>()
+    private val AMOUNT_REGEX = Regex("[+-]?\\d+(?:\\.\\d+)?")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val BUSINESS_KEYWORDS = listOf("经营账户", "经营账号", "商户账户", "商户余额", "商家账户")
 
     private data class AmountOverride(val target: Target, val original: String)
     private data class AmountTextState(val target: Target, val original: String, val rendered: String)
@@ -199,7 +208,11 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
             method.hookBefore {
                 val original = args[3] as String
                 if (!beginOverride(thisObject as? View, original)) {
-                    val cell = args[0]!!.reflekt().firstField { name = "i" }.get(args[0]!!)
+                    val arg0 = args[0]!!
+                    val cellField = mallCellFieldCache.computeIfAbsent(arg0.javaClass) { clazz ->
+                        clazz.reflekt().firstField { name = "i" }.self.apply { isAccessible = true }
+                    }
+                    val cell = cellField.get(arg0)
                     val target = when (cell) {
                         "balance_cell" -> Target.BALANCE
                         "lqt_cell" -> Target.LQT
@@ -225,6 +238,10 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
             parameters(BString)
             returnType(void)
         }.self
+        tickerGetText = tickerClazz.reflekt().firstMethod {
+            name = "getText"
+            parameterCount = 0
+        }.self.apply { isAccessible = true }
         installTickerMethod(tickerSetText)
         installTickerMethod(tickerSetTextAnimated.method)
         tickerClazz.reflekt().firstMethod {
@@ -247,7 +264,7 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
                     animator(view)?.setCurrentFraction(1.0f)
                     if (isLqtOrBusiness(target) && tickerState[view] == true) {
                         val original = synchronized(amountState) { amountState[view]?.original }
-                            ?: view.reflekt().firstMethod { name = "getText" }.invoke() as String
+                            ?: tickerGetText.invoke(view) as String
                         if (original.any(Char::isDigit)) tickerSetText.invoke(view, original)
                     }
                 }
@@ -366,7 +383,7 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
     }
 
     private fun amount(value: String): BigDecimal {
-        val match = Regex("[+-]?\\d+(?:\\.\\d+)?").find(value.replace(",", ""))
+        val match = AMOUNT_REGEX.find(value.replace(",", ""))
         return match?.value?.toBigDecimalOrNull()?.setScale(2, RoundingMode.HALF_UP)
             ?: BigDecimal.ZERO.setScale(2)
     }
@@ -446,17 +463,28 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
     }
 
     private fun classify(text: String?): Target? {
-        val value = text.orEmpty().replace(Regex("\\s+"), "")
+        val value = text.orEmpty().replace(WHITESPACE_REGEX, "")
         if (value.isEmpty()) return null
-        if (listOf("经营账户", "经营账号", "商户账户", "商户余额", "商家账户").any(value::contains)) return Target.BUSINESS
+        if (BUSINESS_KEYWORDS.any(value::contains)) return Target.BUSINESS
         if (value.contains("零钱通") || value.contains("理财通")) return Target.LQT
         if (value.contains("零钱") || value.contains("钱包余额")) return Target.BALANCE
         return null
     }
 
-    private fun animator(view: View): ValueAnimator? =
-        view.reflekt().fields { type { it isSubclassOf ValueAnimator::class } }
-            .firstOrNull()?.get(view) as? ValueAnimator
+    private fun animator(view: View): ValueAnimator? {
+        val clazz = view.javaClass
+        if (clazz in noAnimatorFieldClasses) return null
+        val field = animatorFieldCache[clazz] ?: run {
+            val found = view.reflekt().fields { type { it isSubclassOf ValueAnimator::class } }
+                .firstOrNull()?.self?.apply { isAccessible = true }
+            if (found == null) {
+                noAnimatorFieldClasses.add(clazz)
+                return null
+            }
+            animatorFieldCache.putIfAbsent(clazz, found) ?: found
+        }
+        return field.get(view) as? ValueAnimator
+    }
 
     private fun rememberText(view: View?, target: Target, original: String, rendered: String) {
         if (view != null) synchronized(amountState) { amountState[view] = AmountTextState(target, original, rendered) }
