@@ -98,6 +98,7 @@ import dev.ujhhgtg.wekit.utils.fs.createDirsSafe
 import dev.ujhhgtg.wekit.utils.reflection.any
 import org.json.JSONObject
 import java.io.File
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.div
@@ -208,10 +209,14 @@ object Themes : ClickableFeature(), IResolveDex {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    /** 不存在的主题资源路径缓存，避免滚动时反复 stat 磁盘 */
+    private val missingThemeFiles = ConcurrentHashMap.newKeySet<String>()
+
     /** 启动时加载当前主题配置 */
     private fun loadCurrentTheme() {
         themeColors.clear()
         themeStrings.clear()
+        missingThemeFiles.clear()
         if (currentThemeId == DEFAULT_THEME_ID) return
         val dir = THEMES_PATH.resolve(currentThemeId)
         if (!dir.isDirectory()) {
@@ -289,11 +294,19 @@ object Themes : ClickableFeature(), IResolveDex {
     private fun loadThemedDrawable(name: String): Drawable? {
         val themeId = currentThemeId
         if (themeId == DEFAULT_THEME_ID) return null
-        val file = resolveThemeFile(themeId, name) ?: return null
         val cacheKey = "$themeId/$name"
         var bitmap = drawableCache.get(cacheKey)
         if (bitmap == null) {
-            bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+            if (cacheKey in missingThemeFiles) return null
+            val file = resolveThemeFile(themeId, name)
+            if (file == null) {
+                missingThemeFiles.add(cacheKey)
+                return null
+            }
+            bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: run {
+                missingThemeFiles.add(cacheKey)
+                return null
+            }
             drawableCache.put(cacheKey, bitmap)
         }
         return bitmap.toDrawable(HostInfo.application.resources)
@@ -425,19 +438,33 @@ object Themes : ClickableFeature(), IResolveDex {
         return current
     }
 
+    private val fieldsByTypeCache = ConcurrentHashMap<Pair<Class<*>, Class<*>>, List<Field>>()
+    private val fieldByNameCache = ConcurrentHashMap<Pair<Class<*>, String>, Field>()
+    private val missingFieldByNameCache = ConcurrentHashMap.newKeySet<Pair<Class<*>, String>>()
+    private val assignableViewFieldsCache = ConcurrentHashMap<Pair<Class<*>, Class<*>>, List<Field>>()
+    private val methodCache = ConcurrentHashMap<Triple<Class<*>, String, Int>, Method>()
+    private val missingMethodCache = ConcurrentHashMap.newKeySet<Triple<Class<*>, String, Int>>()
+
     /** cherrywechat O8：从实例（含父类）按类型查找第一个字段值 */
     private fun firstFieldValue(instance: Any?, type: Class<*>): Any? {
         if (instance == null) return null
-        var clazz: Class<*>? = instance.javaClass
-        while (clazz != null) {
-            for (field in clazz.declaredFields) {
-                if (field.type == type) {
-                    field.isAccessible = true
-                    val v = runCatching { field.get(instance) }.getOrNull()
-                    if (v != null) return v
+        val fields = fieldsByTypeCache.computeIfAbsent(instance.javaClass to type) { (startClass, targetType) ->
+            val list = ArrayList<Field>()
+            var clazz: Class<*>? = startClass
+            while (clazz != null) {
+                for (field in clazz.declaredFields) {
+                    if (field.type == targetType) {
+                        field.isAccessible = true
+                        list.add(field)
+                    }
                 }
+                clazz = clazz.superclass
             }
-            clazz = clazz.superclass
+            list
+        }
+        for (field in fields) {
+            val v = runCatching { field.get(instance) }.getOrNull()
+            if (v != null) return v
         }
         return null
     }
@@ -445,17 +472,28 @@ object Themes : ClickableFeature(), IResolveDex {
     /** cherrywechat O8.g(name).d()：按字段名（含父类）取字段值 */
     private fun fieldValueByName(instance: Any?, name: String): Any? {
         if (instance == null) return null
-        var clazz: Class<*>? = instance.javaClass
-        while (clazz != null) {
-            for (field in clazz.declaredFields) {
-                if (field.name == name) {
-                    field.isAccessible = true
-                    return runCatching { field.get(instance) }.getOrNull()
+        val key = instance.javaClass to name
+        if (key in missingFieldByNameCache) return null
+        val field = fieldByNameCache[key] ?: run {
+            var found: Field? = null
+            var clazz: Class<*>? = instance.javaClass
+            while (clazz != null && found == null) {
+                for (f in clazz.declaredFields) {
+                    if (f.name == name) {
+                        f.isAccessible = true
+                        found = f
+                        break
+                    }
                 }
+                clazz = clazz.superclass
             }
-            clazz = clazz.superclass
+            if (found == null) {
+                missingFieldByNameCache.add(key)
+                return null
+            }
+            fieldByNameCache.putIfAbsent(key, found) ?: found
         }
-        return null
+        return runCatching { field.get(instance) }.getOrNull()
     }
 
     /** cherrywechat O8(5).d = View.class 语义：实例（含父类）中指定类型的字段值 */
@@ -464,27 +502,57 @@ object Themes : ClickableFeature(), IResolveDex {
     /** 收集实例（含父类）所有指定类型的字段值 */
     private fun declaredViewsOfType(instance: Any?, type: Class<*>): List<View> {
         if (instance == null) return emptyList()
-        val result = mutableListOf<View>()
-        var clazz: Class<*>? = instance.javaClass
-        while (clazz != null) {
-            for (field in clazz.declaredFields) {
-                if (type.isAssignableFrom(field.type)) {
-                    field.isAccessible = true
-                    val v = runCatching { field.get(instance) }.getOrNull()
-                    if (v is View) result += v
+        val fields = assignableViewFieldsCache.computeIfAbsent(instance.javaClass to type) { (startClass, targetType) ->
+            val list = ArrayList<Field>()
+            var clazz: Class<*>? = startClass
+            while (clazz != null) {
+                for (field in clazz.declaredFields) {
+                    if (targetType.isAssignableFrom(field.type)) {
+                        field.isAccessible = true
+                        list.add(field)
+                    }
                 }
+                clazz = clazz.superclass
             }
-            clazz = clazz.superclass
+            list
+        }
+        if (fields.isEmpty()) return emptyList()
+        val result = ArrayList<View>(fields.size)
+        for (field in fields) {
+            val v = runCatching { field.get(instance) }.getOrNull()
+            if (v is View) result += v
         }
         return result
     }
 
-    /** cherrywechat XposedHelpers.callMethod 的等价实现（找不到方法时返回 null） */
-    private fun callMethod(instance: Any?, name: String, vararg args: Any?): Any? =
-        runCatching { instance?.reflekt()?.invokeMethod(name, *args) }.getOrNull()
+    /** cherrywechat XposedHelpers.callMethod 的等价实现（按类+方法名+参数个数缓存 Method） */
+    private fun callMethod(instance: Any?, name: String, vararg args: Any?): Any? {
+        if (instance == null) return null
+        val key = Triple(instance.javaClass, name, args.size)
+        if (key in missingMethodCache) return null
+        val cached = methodCache[key]
+        if (cached != null) {
+            val invoked = runCatching { cached.invoke(instance, *args) }
+            if (invoked.isSuccess) return invoked.getOrNull()
+        }
+        return runCatching {
+            val found = instance.javaClass.reflekt().firstMethodOrNull {
+                this.name = name
+                parameterCount = args.size
+                superclass()
+            }?.self?.apply { isAccessible = true }
+            if (found == null) {
+                missingMethodCache.add(key)
+                null
+            } else {
+                methodCache.putIfAbsent(key, found)
+                found.invoke(instance, *args)
+            }
+        }.getOrNull()
+    }
 
     private fun disableColorFilter(imageView: ImageView) {
-        runCatching { imageView.reflekt().invokeMethod("setEnableColorFilter", false) }
+        callMethod(imageView, "setEnableColorFilter", false)
     }
 
     private fun withDensity(dp: Number): Int {
