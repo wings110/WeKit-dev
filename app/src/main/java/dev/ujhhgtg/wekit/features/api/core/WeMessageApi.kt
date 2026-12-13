@@ -235,7 +235,12 @@ object WeMessageApi : ApiFeature(), IResolveDex {
     val methodMsgInfoStorageInsertMessage by dexMethod {
         matcher {
             declaredClass(classMsgInfoStorage.data.name)
-            usingEqStrings("MsgInfo processAddMsg insert db error")
+            returnType = "long"
+            paramTypes(
+                "com.tencent.mm.storage.i9",
+                "boolean",
+                "boolean"
+            )
         }
     }
     val classChattingContext by dexClass {

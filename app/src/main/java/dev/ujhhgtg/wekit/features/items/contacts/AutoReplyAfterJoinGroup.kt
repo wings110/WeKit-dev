@@ -87,7 +87,13 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         if (!scope.coroutineContext[Job]!!.isActive) scope = newScope()
         refreshCache()
 
-        registerUnhook(WeMessageApi.methodMsgInfoStorageInsertMessage.method.hookDirectly(object : HookCallback() {
+        val targetMethod = runCatching { WeMessageApi.methodMsgInfoStorageInsertMessage.method }
+            .getOrElse { e ->
+                WeLogger.w(TAG, "Skip hook: methodMsgInfoStorageInsertMessage unavailable", e)
+                return
+            }
+
+        registerUnhook(targetMethod.hookDirectly(object : HookCallback() {
             override fun afterHookedMethod(param: HookParam) {
                 val msgInfoObj = param.args[0] ?: return
                 val msgInfo = runCatching { MessageInfo(msgInfoObj) }.getOrNull() ?: return
