@@ -34,7 +34,9 @@ import dev.ujhhgtg.wekit.ui.content.m3.RadioButtonWidget
 import dev.ujhhgtg.wekit.ui.content.m3.SegmentedColumn
 import dev.ujhhgtg.wekit.ui.content.m3.SwitchWidget
 import dev.ujhhgtg.wekit.ui.utils.showComposeDialog
+import java.lang.reflect.Field
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 消息进入动画 — 与闭源模块 Geek 的「物理引擎特效」语义和行为完全一致的移植。
@@ -115,6 +117,7 @@ object MessageEntranceAnimation : ClickableFeature(), IResolveDex {
     private val activeSprings = WeakHashMap<View, MutableList<SpringAnimation>>()
     private val activeFades = WeakHashMap<View, ObjectAnimator>()
     private val animationGenerations = WeakHashMap<View, Int>()
+    private val holderItemViewFieldCache = ConcurrentHashMap<Class<*>, Field>()
 
     /** 侧滑队列 (对应 Geek 的 `ob0.a`), 下一帧按 position 排序错峰播放 */
     private val pendingSlides = ArrayList<SlideEntry>()
@@ -161,9 +164,12 @@ object MessageEntranceAnimation : ClickableFeature(), IResolveDex {
             val position = args[1] as Int
 
             // RecyclerView.ViewHolder.itemView (公开字段, 位于父类), 跨版本稳定
-            val itemView = holder.reflekt()
-                .firstField { name = "itemView"; superclass() }
-                .get() as View
+            val itemViewField = holderItemViewFieldCache.computeIfAbsent(holder.javaClass) { clazz ->
+                clazz.reflekt()
+                    .firstField { name = "itemView"; superclass() }
+                    .self.apply { isAccessible = true }
+            }
+            val itemView = itemViewField.get(holder) as View
 
             val item = methodChattingAdapterGetItem.method.invoke(adapter, position)!!
             val msgInfo = MessageInfo(item)

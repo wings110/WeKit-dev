@@ -13,6 +13,7 @@ import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.utils.HostInfo
 import dev.ujhhgtg.wekit.utils.WeLogger
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 @SuppressLint("DiscouragedApi")
 object WeDatabaseListenerApi : ApiFeature() {
@@ -40,15 +41,24 @@ object WeDatabaseListenerApi : ApiFeature() {
     private val updateListeners = CopyOnWriteArrayList<IUpdateListener>()
     private val queryListeners = CopyOnWriteArrayList<IQueryListener>()
 
+    @Volatile
+    private var enabled = false
+    private val insertHooked = AtomicBoolean(false)
+    private val updateHooked = AtomicBoolean(false)
+    private val queryHooked = AtomicBoolean(false)
+
     fun addListener(listener: Any) {
         if (listener is IInsertListener) {
-            insertListeners.add(listener)
+            insertListeners.addIfAbsent(listener)
+            if (enabled) ensureInsertHooked()
         }
         if (listener is IUpdateListener) {
-            updateListeners.add(listener)
+            updateListeners.addIfAbsent(listener)
+            if (enabled) ensureUpdateHooked()
         }
         if (listener is IQueryListener) {
-            queryListeners.add(listener)
+            queryListeners.addIfAbsent(listener)
+            if (enabled) ensureQueryHooked()
         }
     }
 
@@ -65,15 +75,35 @@ object WeDatabaseListenerApi : ApiFeature() {
     }
 
     override fun onEnable() {
-        hookDatabaseInsert()
-        hookDatabaseUpdate()
-        hookDatabaseQuery()
+        enabled = true
+        if (insertListeners.isNotEmpty()) ensureInsertHooked()
+        if (updateListeners.isNotEmpty()) ensureUpdateHooked()
+        if (queryListeners.isNotEmpty()) ensureQueryHooked()
     }
 
     override fun onDisable() {
+        enabled = false
         insertListeners.clear()
         updateListeners.clear()
         queryListeners.clear()
+    }
+
+    private fun ensureInsertHooked() {
+        if (insertHooked.compareAndSet(false, true)) {
+            hookDatabaseInsert()
+        }
+    }
+
+    private fun ensureUpdateHooked() {
+        if (updateHooked.compareAndSet(false, true)) {
+            hookDatabaseUpdate()
+        }
+    }
+
+    private fun ensureQueryHooked() {
+        if (queryHooked.compareAndSet(false, true)) {
+            hookDatabaseQuery()
+        }
     }
 
     // ==================== 私有辅助方法 ====================
