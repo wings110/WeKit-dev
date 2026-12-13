@@ -785,7 +785,7 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
 
     private val methodRecyclerSubmitUiChange by dexMethod()
 
-    private val fieldRecyclerPendingWrapper by dexField(allowFailure = true)
+    private val fieldRecyclerPendingWrapper by dexField()
 
     private val fieldRecyclerPendingItems by dexField()
 
