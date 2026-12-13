@@ -97,7 +97,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 val talker = msgInfo.talker
                 if (!talker.isSupportedChatroomId()) return
 
-                val content = msgInfo.content ?: return
+                val content = msgInfo.content
                 if (!content.contains("<sysmsg")) return
 
                 val isJoinEvent = content.contains("邀请你") ||
