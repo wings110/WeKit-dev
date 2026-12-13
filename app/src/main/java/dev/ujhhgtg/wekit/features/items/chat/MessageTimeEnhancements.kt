@@ -51,6 +51,8 @@ import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.android.isDarkMode
 import dev.ujhhgtg.wekit.utils.android.showToast
 import dev.ujhhgtg.wekit.utils.formatEpoch
+import java.lang.reflect.Field
+import java.util.concurrent.ConcurrentHashMap
 
 const val READ_RECEIPTS_MESSAGE_ID_TAG = 0x7E000010
 const val READ_RECEIPTS_BINDING_GENERATION_TAG = 0x7E000011
@@ -82,6 +84,10 @@ object MessageTimeEnhancements : ClickableFeature(),
     private var isAlwaysVisible by prefOption("msg_time_always_visible", false)
     private var textColorLight by prefOption("msg_time_color_light", "gray")
     private var textColorDark by prefOption("msg_time_color_dark", "gray")
+
+    private val timeTvFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val noTimeTvFieldClasses = ConcurrentHashMap.newKeySet<Class<*>>()
+    private val parsedColorCache = ConcurrentHashMap<String, Int>()
 
     private fun getFormattedText(msgInfo: MessageInfo): String {
         var result = displayFormat
@@ -194,7 +200,7 @@ object MessageTimeEnhancements : ClickableFeature(),
         if (!enhancementActive) return
 
         val rawColor = if (context.isDarkMode) textColorDark else textColorLight
-        val parsedColor = runCatching { rawColor.toColorInt() }.getOrElse { Color.GRAY }
+        val parsedColor = parsedColorCache.computeIfAbsent(rawColor) { runCatching { it.toColorInt() }.getOrElse { Color.GRAY } }
         time.setTextColor(parsedColor)
 
         time.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
@@ -268,10 +274,34 @@ object MessageTimeEnhancements : ClickableFeature(),
         renderMessageTime(msgInfo, time, forceVisible = tracked, readReceiptCount = count)
     }
 
-private fun findTimeTextView(root: View): TextView? {
+    private fun findTimeTextView(root: View): TextView? {
+        val tag = root.tag
+        if (tag != null) {
+            val clazz = tag.javaClass
+            if (clazz !in noTimeTvFieldClasses) {
+                val field = timeTvFieldCache[clazz] ?: run {
+                    val found = clazz.reflekt().firstFieldOrNull {
+                        name = "timeTV"
+                        superclass()
+                    }?.self?.apply { isAccessible = true }
+                    if (found == null) {
+                        noTimeTvFieldClasses.add(clazz)
+                        null
+                    } else {
+                        timeTvFieldCache.putIfAbsent(clazz, found) ?: found
+                    }
+                }
+                val tv = runCatching { field?.get(tag) as? TextView }.getOrNull()
+                if (tv != null) {
+                    if (tv.getTag(READ_RECEIPTS_BINDING_GENERATION_TAG) == null) {
+                        tv.setTag(READ_RECEIPTS_BINDING_GENERATION_TAG, 0L)
+                    }
+                    return tv
+                }
+            }
+        }
+
         var timeTv: TextView? = null
-        
-        // 修复编译错误：作为扩展函数调用 (root.findViewWhich)
         root.findViewWhich { child ->
             if (child is TextView && child.getTag(READ_RECEIPTS_BINDING_GENERATION_TAG) != null) {
                 timeTv = child
@@ -279,23 +309,7 @@ private fun findTimeTextView(root: View): TextView? {
             }
             false
         }
-        
-        if (timeTv != null) return timeTv
-        
-        val tag = root.tag ?: return null
-        return try {
-            val tv = tag.reflekt()
-                .firstField {
-                    name = "timeTV"
-                    superclass()
-                }
-                .get() as? TextView
-                
-            tv?.setTag(READ_RECEIPTS_BINDING_GENERATION_TAG, 0L)
-            tv
-        } catch (e: Exception) {
-            null
-        }
+        return timeTv
     }
 
     override fun onClick(context: ComponentActivity) {

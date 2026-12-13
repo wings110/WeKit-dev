@@ -53,8 +53,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.luckypray.dexkit.DexKitBridge
+import java.lang.reflect.Field
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 object SwipeMessageOperations : ClickableFeature(), IResolveDex,
@@ -227,14 +229,23 @@ object SwipeMessageOperations : ClickableFeature(), IResolveDex,
         view.setOnTouchListener(SwipeTouchListener(state, current))
     }
 
+    private val listenerInfoField: Field? by lazy {
+        View::class.reflekt()
+            .firstFieldOrNull { name = "mListenerInfo"; superclass() }
+            ?.self?.apply { isAccessible = true }
+    }
+    private val onTouchListenerFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val apiManagerFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val chatFooterFieldCache = ConcurrentHashMap<Class<*>, Field>()
+    private val chatHolderFieldCache = ConcurrentHashMap<Class<*>, Field>()
+
     // Reads the View's current OnTouchListener out of its ListenerInfo, so we can chain to WeChat's.
     private fun getAttachedTouchListener(view: View): View.OnTouchListener? = runCatching {
-        val info = view.reflekt()
-            .firstFieldOrNull { name = "mListenerInfo"; superclass() }
-            ?.get() ?: return null
-        info.reflekt()
-            .firstFieldOrNull { name = "mOnTouchListener" }
-            ?.get() as? View.OnTouchListener
+        val info = listenerInfoField?.get(view) ?: return null
+        val touchField = onTouchListenerFieldCache.computeIfAbsent(info.javaClass) { clazz ->
+            clazz.reflekt().firstField { name = "mOnTouchListener" }.self.apply { isAccessible = true }
+        }
+        touchField.get(info) as? View.OnTouchListener
     }.getOrNull()
 
     // ── gesture ──────────────────────────────────────────────────────────────
@@ -618,14 +629,20 @@ object SwipeMessageOperations : ClickableFeature(), IResolveDex,
 
     // ── swipe actions ──────────────────────────────────────────────────────────
 
-    private fun hideChatInput(chattingContext: Any) {
-        val apiMan = chattingContext.reflekt()
-            .firstField { type = WeServiceApi.apiManagerClass }
-            .get()!!
+    private fun resolveChatFooter(chattingContext: Any): ChatFooter {
+        val apiManField = apiManagerFieldCache.computeIfAbsent(chattingContext.javaClass) { clazz ->
+            clazz.reflekt().firstField { type = WeServiceApi.apiManagerClass }.self.apply { isAccessible = true }
+        }
+        val apiMan = apiManField.get(chattingContext)!!
         val api = WeServiceApi.getApiByClass(apiMan, classChattingUiFootComponent.clazz)
-        val chatFooter = api.reflekt()
-            .firstField { type = "com.tencent.mm.pluginsdk.ui.chat.ChatFooter" }
-            .get()!! as ChatFooter
+        val footerField = chatFooterFieldCache.computeIfAbsent(api.javaClass) { clazz ->
+            clazz.reflekt().firstField { type = "com.tencent.mm.pluginsdk.ui.chat.ChatFooter" }.self.apply { isAccessible = true }
+        }
+        return footerField.get(api)!! as ChatFooter
+    }
+
+    private fun hideChatInput(chattingContext: Any) {
+        val chatFooter = resolveChatFooter(chattingContext)
         val method = methodHideChatInput.method
         if (method.parameterCount == 1) {
             method.invoke(chatFooter, true)
@@ -635,14 +652,12 @@ object SwipeMessageOperations : ClickableFeature(), IResolveDex,
     }
 
     private fun onSwipeQuote(originalView: View, chattingContext: Any) {
-        val apiMan = chattingContext.reflekt()
-            .firstField { type = WeServiceApi.apiManagerClass }
-            .get()!!
-        val api = WeServiceApi.getApiByClass(apiMan, classChattingUiFootComponent.clazz)
-        val chatFooter = api.reflekt()
-            .firstField { type = "com.tencent.mm.pluginsdk.ui.chat.ChatFooter" }
-            .get()!! as ChatFooter
-        val chatHolder = originalView.tag.reflekt().getField("chatHolder", true)!!
+        val chatFooter = resolveChatFooter(chattingContext)
+        val tag = originalView.tag!!
+        val chatHolderField = chatHolderFieldCache.computeIfAbsent(tag.javaClass) { clazz ->
+            clazz.reflekt().firstField { name = "chatHolder"; superclass() }.self.apply { isAccessible = true }
+        }
+        val chatHolder = chatHolderField.get(tag)!!
         val msgInfo = methodGetMsgInfo.method.invoke(null, chatHolder, chattingContext)!!
         WeMessageApi.setReferringMessage(chatFooter, msgInfo)
     }

@@ -70,8 +70,10 @@ import dev.ujhhgtg.wekit.utils.android.isDarkMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfterParseListener,
     WeChatMessageViewApi.ICreateViewListener {
@@ -100,6 +102,7 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
     private val dimmedContentViews =
         Collections.synchronizedMap(WeakHashMap<View, View>())
     private val badges = Collections.synchronizedMap(WeakHashMap<View, RecallBadge>())
+    private val mainContainerMethodCache = ConcurrentHashMap<Class<*>, Method>()
 
     // Scenes currently recalling a self-sent message, keyed by the NetSceneRevokeMsg instance, so
     // the scene-end hook can tell which message row the host is about to destroy.
@@ -310,13 +313,16 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
     // excludes hidden send-status views that can carry the same tag.
     private fun findMessageContent(view: View): View? {
         val holder = view.tag!!
-        val mainContainer = holder.reflekt()
-            .firstMethod {
-                name = "getMainContainerView"
-                parameterCount = 0
-                superclass()
-            }
-            .invoke() as? View
+        val method = mainContainerMethodCache.computeIfAbsent(holder.javaClass) { clazz ->
+            clazz.reflekt()
+                .firstMethod {
+                    name = "getMainContainerView"
+                    parameterCount = 0
+                    superclass()
+                }
+                .self.apply { isAccessible = true }
+        }
+        val mainContainer = method.invoke(holder) as? View
         return mainContainer ?: view.findViewWhich {
             it.isVisible && isTaggedBubbleView(it)
         }
@@ -414,7 +420,8 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         var effectiveLeft = anchorLeft
         var effectiveRight = anchorRight
 
-        // 2. 递归寻找实际有视觉意义的组件，动态扩展边界
+        // 2. 递归寻找实际有视觉意义的组件，动态扩展边界（复用坐标数组避免 DFS 重复分配）
+        val childLocation = IntArray(2)
         fun traverse(v: View) {
             if (v === badgeView || !v.isVisible || v.width == 0 || v.alpha == 0f) return
             
@@ -441,11 +448,10 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
 
             // 完美过滤掉微信用于占位、挤压排版的透明隐形 View 或 Space
             if (isContent || hasBackground) {
-                val loc = IntArray(2)
-                v.getLocationOnScreen(loc)
-                val vLeft = loc[0] - badge.rowLocation[0]
+                v.getLocationOnScreen(childLocation)
+                val vLeft = childLocation[0] - badge.rowLocation[0]
                 val vRight = vLeft + v.width
-                val vTop = loc[1] - badge.rowLocation[1]
+                val vTop = childLocation[1] - badge.rowLocation[1]
                 val vBottom = vTop + v.height
                 
                 val badgeTop = targetY
