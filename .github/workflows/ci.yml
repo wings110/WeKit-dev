@@ -120,12 +120,14 @@ jobs:
           set -euo pipefail
           mkdir -p dist/apk
 
+          BRANCH_NAME="${GITHUB_REF_NAME//\//-}"
+          BUILD_TIME=$(TZ='Asia/Shanghai' date +%Y%m%d-%H%M)
           for flavor in standard legacy; do
             apk="app/build/outputs/apk/$flavor/release/app-$flavor-release.apk"
             python3 .github/scripts/verify-dual-apk.py --check-installer "$apk"
             WEKIT_TEST_APK="$GITHUB_WORKSPACE/$apk" cargo test -p wekit-zygisk --lib apk::tests::reads_built_apk -- --ignored
 
-            cp -v "$apk" dist/apk/
+            cp -v "$apk" "dist/apk/app-$flavor-release-$BRANCH_NAME-$BUILD_TIME.apk"
           done
 
           echo "Collected APKs:"
@@ -164,12 +166,16 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH_NAME: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           {
             echo "本 Release 始终包含最新的 CI 构建产物, 便于未登录 GitHub 的用户下载模块或模块内置更新器更新"
             echo ""
+            BUILD_TIME_HUMAN=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S CST')
+            echo "构建分支: \`${BRANCH_NAME}\`"
+            echo "构建时间: \`${BUILD_TIME_HUMAN}\`"
             echo "提交 SHA: \`${COMMIT_SHA}\`"
             echo ""
             echo "提交消息:"
@@ -189,6 +195,15 @@ jobs:
               --title "CI" \
               --notes-file "$RUNNER_TEMP/ci-notes.md"
           fi
+
+          # 清理同一分支的旧时间戳 APK，避免 CI Release 堆积过多历史包
+          SAFE_BRANCH="${BRANCH_NAME//\//-}"
+          OLD_ASSETS=$(gh release view CI --repo ${{ github.repository }} --json assets --jq '.assets[].name' 2>/dev/null || true)
+          while IFS= read -r asset; do
+            if [[ "$asset" == app-*-release-"${SAFE_BRANCH}"-*.apk ]]; then
+              gh release delete-asset CI --repo ${{ github.repository }} "$asset" --yes || true
+            fi
+          done <<< "$OLD_ASSETS"
 
           cp -v dist/release/update.json dist/apk/update.json
           gh release upload CI \
@@ -698,12 +713,16 @@ jobs:
       - name: Ensure CI release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH_NAME: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           {
             echo "本 Release 始终包含最新的 CI 构建产物, 便于未登录 GitHub 的用户下载模块或模块内置更新器更新"
             echo ""
+            BUILD_TIME_HUMAN=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S CST')
+            echo "构建分支: \`${BRANCH_NAME}\`"
+            echo "构建时间: \`${BUILD_TIME_HUMAN}\`"
             echo "提交 SHA: \`${COMMIT_SHA}\`"
             echo ""
             echo "提交消息:"
