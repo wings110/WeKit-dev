@@ -159,9 +159,9 @@ jobs:
           echo "Generated update.json:"
           cat dist/release/update.json
 
-      # 仅在 master push 时直接上传到 CI Release，完全绕开 Artifact 配额
+      # 手动触发（workflow_dispatch）或 master push 时，直接上传到 CI Release，完全绕开 Artifact 配额
       - name: Upload APKs to CI release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_SHA: ${{ github.sha }}
@@ -197,8 +197,11 @@ jobs:
             dist/apk/update.json \
             --clobber
 
-      # Artifact 仅作为辅助备份；配额满时不让整个 job 失败
+      # Artifact 仅作为可选备份：APK 已由上面的 "Upload APKs to CI release" 直接发布到 CI Release，
+      # 这里默认跳过，避免撞 GitHub Actions Artifact 存储配额；需要备份时在仓库 Variables 里设置
+      # ENABLE_ARTIFACT_UPLOAD=true 即可开启。
       - name: Upload Release APKs (artifact, best-effort)
+        if: vars.ENABLE_ARTIFACT_UPLOAD == 'true'
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
@@ -207,6 +210,7 @@ jobs:
           retention-days: 1
 
       - name: Upload Release Obfuscation Mapping (artifact, best-effort)
+        if: vars.ENABLE_ARTIFACT_UPLOAD == 'true'
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
@@ -339,6 +343,7 @@ jobs:
       - name: Upload Dex resolution reports
         if: always()
         uses: actions/upload-artifact@v7
+        continue-on-error: true
         with:
           name: wekit-dex-test-reports
           path: dex-test-results/ci
@@ -679,9 +684,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     # build 里已经直接把 APK 传到 CI Release 了；这里仅保留一个轻量的收尾 job，
-    # 用于在 build 成功时确保 CI Release 存在（极端情况下 build 里的上传步骤被跳过时兜底）。
-    # 若你希望完全去掉这个 job，也可以直接删除，release 已由 build job 负责。
-    if: ${{ always() && needs.build.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    # 用于确保 CI Release 存在并刷新 notes。若不需要可直接删除。
+    if: ${{ always() && needs.build.result == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) }}
     permissions:
       contents: write
 
