@@ -92,16 +92,7 @@
     <string name="dex_cache_update_required_message">检测到 %1$d 个功能需要更新 DEX 缓存，可从云端解析或在本机解析。若直接关闭对话框，相关功能将不会被加载</string>
     <string name="dex_cache_resolution_success">解析完成！所有功能已成功更新 DEX 缓存</string>
     <string name="dex_cache_resolution_partial_failure">解析完成，但有 %1$d 个功能失败（不影响其他功能使用）</string>
-    <string name="dex_cache_cloud_downloading">正在下载并校验云端解析报告…</string>
-    <string name="dex_cache_cloud_complete">云端解析完成，请重启微信以加载已解析的功能</string>
-    <string name="dex_cache_cloud_partial">云端已解析 %1$d 个功能，仍有 %2$d 个功能需要本地解析</string>
-    <string name="dex_cache_cloud_not_found">云端暂无当前微信版本的解析报告，可继续本地解析</string>
-    <string name="dex_cache_cloud_network_failure">无法下载云端解析报告：%1$s。可继续本地解析</string>
-    <string name="dex_cache_cloud_invalid_report">云端解析报告无效或不兼容：%1$s。可继续本地解析</string>
-    <string name="dex_cache_cloud_write_failure">无法保存云端解析缓存：%1$s。现有缓存已保留</string>
-    <string name="dex_cache_cloud_no_matches">云端报告中没有可用于当前版本的解析结果，可继续本地解析</string>
     <string name="dex_cache_total_progress">总进度: %1$d/%2$d</string>
-    <string name="dex_cache_cloud_resolution">云端解析</string>
     <string name="dex_cache_start_local_resolution">开始解析</string>
     <string name="dex_cache_continue_local_resolution">继续解析</string>
     <string name="dex_cache_failure_detail">%1$d. %2$s\n   错误: %3$s\n\n</string>

@@ -92,16 +92,7 @@
     <string name="dex_cache_update_required_message">檢測到 %1$d 個功能需要更新 DEX 緩存，可從雲端解析或在本機解析。若直接關閉對話框，相關功能將不會被加載</string>
     <string name="dex_cache_resolution_success">解析完成！所有功能已成功更新 DEX 緩存</string>
     <string name="dex_cache_resolution_partial_failure">解析完成，但有 %1$d 個功能失敗（不影響其他功能使用）</string>
-    <string name="dex_cache_cloud_downloading">正在下載並校驗雲端解析報告…</string>
-    <string name="dex_cache_cloud_complete">雲端解析完成，請重啓微信以加載已解析的功能</string>
-    <string name="dex_cache_cloud_partial">雲端已解析 %1$d 個功能，仍有 %2$d 個功能需要本地解析</string>
-    <string name="dex_cache_cloud_not_found">雲端暫無當前微信版本的解析報告，可繼續本地解析</string>
-    <string name="dex_cache_cloud_network_failure">無法下載雲端解析報告：%1$s。可繼續本地解析</string>
-    <string name="dex_cache_cloud_invalid_report">雲端解析報告無效或不兼容：%1$s。可繼續本地解析</string>
-    <string name="dex_cache_cloud_write_failure">無法保存雲端解析緩存：%1$s。現有緩存已保留</string>
-    <string name="dex_cache_cloud_no_matches">雲端報告中沒有可用於當前版本的解析結果，可繼續本地解析</string>
     <string name="dex_cache_total_progress">總進度: %1$d/%2$d</string>
-    <string name="dex_cache_cloud_resolution">雲端解析</string>
     <string name="dex_cache_start_local_resolution">開始解析</string>
     <string name="dex_cache_continue_local_resolution">繼續解析</string>
     <string name="dex_cache_failure_detail">%1$d. %2$s\n   錯誤: %3$s\n\n</string>

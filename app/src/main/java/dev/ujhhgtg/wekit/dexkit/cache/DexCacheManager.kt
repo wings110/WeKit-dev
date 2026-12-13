@@ -163,9 +163,6 @@ object DexCacheManager {
     fun getOutdatedItems(items: List<IResolveDex>): List<IResolveDex> =
         items.filter { !isItemCacheValid(it) }
 
-    fun importCloudCaches(entries: List<CloudDexCacheEntry>) {
-        writeCloudCacheFiles(cacheDir, entries, System.currentTimeMillis())
-    }
 
     // ---------------------------------------------------------------------------
 
@@ -189,81 +186,3 @@ object DexCacheManager {
     }
 }
 
-fun writeCloudCacheFiles(
-    cacheDir: Path,
-    entries: List<CloudDexCacheEntry>,
-    timestamp: Long,
-) {
-    if (entries.isEmpty()) return
-    require(entries.map(CloudDexCacheEntry::technicalId).distinct().size == entries.size) {
-        "duplicate cloud cache technical ID"
-    }
-
-    cacheDir.createDirectories()
-    val transactionId = "${System.currentTimeMillis()}-${System.nanoTime()}"
-    val staged = mutableListOf<CloudCacheStagedFile>()
-    val committed = mutableSetOf<Path>()
-    try {
-        for (entry in entries) {
-            val destination = cacheDir.resolve(DexCacheManager.cacheFileName(entry.technicalId))
-            val temp = destination.resolveSibling(".${destination.fileName}.$transactionId.tmp")
-            val backup = destination.resolveSibling(".${destination.fileName}.$transactionId.bak")
-            staged += CloudCacheStagedFile(destination, temp, backup)
-            val json = buildString {
-                append("{\n")
-                append("  \"methodHash\": ").appendJsonString(entry.methodHash).append(",\n")
-                append("  \"timestamp\": ").append(timestamp)
-                entry.descriptors.forEach { (key, value) ->
-                    append(",\n  ").appendJsonString(key).append(": ").appendJsonString(value)
-                }
-                append("\n}")
-            }
-            temp.writeText(json)
-        }
-
-        for (file in staged) {
-            if (file.destination.exists()) {
-                file.destination.moveReplacing(file.backup)
-            }
-            file.temp.moveReplacing(file.destination)
-            committed.add(file.destination)
-        }
-    } catch (error: Exception) {
-        for (file in staged.asReversed()) {
-            if (file.backup.exists()) {
-                runCatching { file.backup.moveReplacing(file.destination) }
-            } else if (file.destination in committed) {
-                runCatching { file.destination.deleteIfExists() }
-            }
-        }
-        throw error
-    } finally {
-        staged.forEach { file ->
-            runCatching { file.temp.deleteIfExists() }
-            runCatching { file.backup.deleteIfExists() }
-        }
-    }
-}
-
-private data class CloudCacheStagedFile(
-    val destination: Path,
-    val temp: Path,
-    val backup: Path,
-)
-
-private fun StringBuilder.appendJsonString(value: String): StringBuilder {
-    append('"')
-    value.forEach { character ->
-        when (character) {
-            '"' -> append("\\\"")
-            '\\' -> append("\\\\")
-            '\b' -> append("\\b")
-            '\u000C' -> append("\\f")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            '\t' -> append("\\t")
-            else -> if (character.code < 0x20) append("\\u%04x".format(character.code)) else append(character)
-        }
-    }
-    return append('"')
-}

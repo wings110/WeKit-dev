@@ -29,32 +29,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
-import dev.ujhhgtg.wekit.dexkit.cache.CloudDexResolver
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.android.copyToClipboard
 import dev.ujhhgtg.wekit.utils.android.showToast
 import dev.ujhhgtg.wekit.utils.restartHost
 import java.io.PrintWriter
 import java.io.StringWriter
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private sealed interface DialogPhase {
     data object Idle : DialogPhase
-    data object DownloadingCloud : DialogPhase
     data class ResolvingLocal(val total: Int) : DialogPhase
-    data class Done(
-        val source: CompletionSource,
-        val failures: List<LocalDexFailure>,
-    ) : DialogPhase
-
+    data class Done(val failures: List<LocalDexFailure>) : DialogPhase
     data class Error(val message: String) : DialogPhase
 }
-
-private enum class CompletionSource { Cloud, Local }
 
 private const val TAG = "DexResolver"
 
@@ -66,7 +58,6 @@ fun DexResolver(
     dismiss: () -> Unit,
 ) {
     var phase by remember { mutableStateOf<DialogPhase>(DialogPhase.Idle) }
-    var pendingItems by remember { mutableStateOf(outdatedItems) }
     var currentTask by remember { mutableStateOf<LocalDexProgress?>(null) }
     var completed by remember { mutableIntStateOf(0) }
     val localResults = remember { mutableStateMapOf<String, LocalDexProgress>() }
@@ -80,38 +71,17 @@ fun DexResolver(
     }
 
     fun startResolution() {
-        val currentItems = pendingItems
-        phase = DialogPhase.DownloadingCloud
+        currentTask = null
+        completed = 0
+        localResults.clear()
+        phase = DialogPhase.ResolvingLocal(outdatedItems.size)
         scope.launch {
-            val remainingItems = try {
-                CloudDexResolver.resolve(currentItems).remainingItems
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                WeLogger.e(TAG, "cloud resolution failed", error)
-                currentItems
-            }
-            withContext(Dispatchers.Main.immediate) {
-                pendingItems = remainingItems
-            }
-            if (remainingItems.isEmpty()) {
-                withContext(Dispatchers.Main.immediate) {
-                    phase = DialogPhase.Done(CompletionSource.Cloud, emptyList())
-                }
-                return@launch
-            }
-            withContext(Dispatchers.Main.immediate) {
-                currentTask = null
-                completed = 0
-                localResults.clear()
-                phase = DialogPhase.ResolvingLocal(remainingItems.size)
-            }
             try {
-                val result = LocalDexResolver.resolve(remainingItems) { progress ->
+                val result = LocalDexResolver.resolve(outdatedItems) { progress ->
                     withContext(Dispatchers.Main.immediate) { updateProgress(progress) }
                 }
                 withContext(Dispatchers.Main.immediate) {
-                    phase = DialogPhase.Done(CompletionSource.Local, result.failures)
+                    phase = DialogPhase.Done(result.failures)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -133,16 +103,13 @@ fun DexResolver(
             ) {
                 Text(text = stringResource(R.string.dex_cache_update_title))
 
-                if (phase is DialogPhase.Idle ||
-                    phase is DialogPhase.DownloadingCloud ||
-                    phase is DialogPhase.ResolvingLocal
-                ) {
+                if (phase is DialogPhase.Idle || phase is DialogPhase.ResolvingLocal) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Text(
-                            text = "${pendingItems.size}",
+                            text = "${outdatedItems.size}",
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -160,14 +127,10 @@ fun DexResolver(
                 val unknownError = stringResource(R.string.error_unknown)
                 val tipText = when (val currentPhase = phase) {
                     is DialogPhase.Idle ->
-                        stringResource(R.string.dex_cache_update_required_message, pendingItems.size)
+                        stringResource(R.string.dex_cache_update_required_message, outdatedItems.size)
 
-                    is DialogPhase.DownloadingCloud ->
-                        stringResource(R.string.dex_cache_cloud_downloading)
                     is DialogPhase.ResolvingLocal -> null
                     is DialogPhase.Done -> when {
-                        currentPhase.source == CompletionSource.Cloud ->
-                            stringResource(R.string.dex_cache_cloud_complete)
                         currentPhase.failures.isEmpty() ->
                             stringResource(R.string.dex_cache_resolution_success)
                         else -> stringResource(
@@ -183,10 +146,6 @@ fun DexResolver(
                 }
                 if (tipText != null) {
                     Text(text = tipText, style = MaterialTheme.typography.bodyMedium)
-                }
-
-                AnimatedVisibility(visible = phase is DialogPhase.DownloadingCloud) {
-                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
                 val localPhase = phase as? DialogPhase.ResolvingLocal
@@ -244,8 +203,7 @@ fun DexResolver(
             }
         },
         dismissButton = {
-            val isBusy = phase is DialogPhase.DownloadingCloud || phase is DialogPhase.ResolvingLocal
-            if (!isBusy) {
+            if (phase !is DialogPhase.ResolvingLocal) {
                 TextButton(onClick = dismiss) { Text(stringResource(R.string.dialog_close)) }
             }
         },
