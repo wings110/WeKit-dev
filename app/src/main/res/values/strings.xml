@@ -107,16 +107,7 @@
     <string name="dex_cache_update_required_message">%1$d features need their DEX caches updated. Resolve them from the cloud or on this device. If you close this dialog, those features will not be loaded.</string>
     <string name="dex_cache_resolution_success">Resolution complete. All DEX caches were updated successfully.</string>
     <string name="dex_cache_resolution_partial_failure">Resolution complete, but %1$d features failed. Other features are unaffected.</string>
-    <string name="dex_cache_cloud_downloading">Downloading and validating the cloud resolution report…</string>
-    <string name="dex_cache_cloud_complete">Cloud resolution complete. Restart WeChat to load the resolved features.</string>
-    <string name="dex_cache_cloud_partial">Cloud resolution completed for %1$d features. %2$d features still require local resolution.</string>
-    <string name="dex_cache_cloud_not_found">No cloud resolution report is available for this WeChat build. You can continue with local resolution.</string>
-    <string name="dex_cache_cloud_network_failure">Could not download the cloud resolution report: %1$s. You can continue with local resolution.</string>
-    <string name="dex_cache_cloud_invalid_report">The cloud resolution report is invalid or incompatible: %1$s. You can continue with local resolution.</string>
-    <string name="dex_cache_cloud_write_failure">Could not save the cloud resolution cache: %1$s. Existing caches were preserved.</string>
-    <string name="dex_cache_cloud_no_matches">The cloud report contains no current resolver entries. You can continue with local resolution.</string>
     <string name="dex_cache_total_progress">Total progress: %1$d/%2$d</string>
-    <string name="dex_cache_cloud_resolution">Cloud resolution</string>
     <string name="dex_cache_start_local_resolution">Start resolution</string>
     <string name="dex_cache_continue_local_resolution">Continue resolution</string>
     <string name="dex_cache_failure_detail">%1$d. %2$s\n   Error: %3$s\n\n</string>
