@@ -237,7 +237,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             declaredClass(classMsgInfoStorage.data.name)
             returnType = "long"
             paramTypes(
-                "com.tencent.mm.storage.i9",
+                classMsgInfo.data.name,
                 "boolean",
                 "boolean"
             )

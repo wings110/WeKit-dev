@@ -21,10 +21,8 @@ import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.wekit.R
-import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
-import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
-import dev.ujhhgtg.wekit.features.api.core.models.MessageInfo
 import dev.ujhhgtg.wekit.features.api.core.WeMessageApi
+import dev.ujhhgtg.wekit.features.api.core.models.MessageInfo
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.preferences.WePrefs.Companion.prefOption
@@ -67,7 +65,7 @@ import java.util.concurrent.ConcurrentHashMap
  *   - 重力掉落: translationY = -250dp + scale 0.9, spring 回 0/1.0
  *     (translation stiffness=300, dampingRatio=0.5; scale stiffness=200, dampingRatio=0.6)。
  */
-object MessageEntranceAnimation : ClickableFeature(), IResolveDex {
+object MessageEntranceAnimation : ClickableFeature() {
 
     override val technicalId = "消息进入动画"
     override val nameRes = R.string.feature_message_entrance_animation_name
@@ -134,26 +132,13 @@ object MessageEntranceAnimation : ClickableFeature(), IResolveDex {
     )
 
     /**
-     * ChattingDataAdapterV3 的逐条绑定方法。
-     *
-     * 8.0.65-8.0.76 上类名 `com.tencent.mm.ui.chatting.adapter.k` 与方法名
-     * (B/E/F/I) 都随版本变化, 但绑定方法体内 `"_onBindViewHolder["` 日志常量 +
-     * 双参 (holder, int) + void 返回在所有目标版本唯一, 故用字符串锚点而非方法名。
-     * 该结构在所有支持版本均存在, 按项目约定不加 allowFailure。
+     * 复用 WeMessageApi.classChattingDataAdapter 缓存获取 getItem(int)，
+     * 避免重复触发 DexKit 全量扫描，提升 Hook 初始化效率。
      */
-    /**
-     * ChattingDataAdapterV3.getItem(int) -> 消息存储对象 (f8/d8/f9/e9, 各版本不同),
-     * 用于读取稳定的 `field_msgId` / `field_createTime` / `field_isSend` 字段。
-     * 所有支持版本均存在, 按项目约定不加 allowFailure。
-     */
-    private val methodChattingAdapterGetItem by dexMethod {
-        matcher {
-            declaredClass {
-                usingEqStrings("MicroMsg.ChattingDataAdapterV3")
-            }
-            name = "getItem"
-            paramTypes(Int::class.java)
-        }
+    private val adapterGetItemMethod by lazy {
+        WeMessageApi.classChattingDataAdapter.clazz
+            .getMethod("getItem", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }
     }
 
     override fun onEnable() {
@@ -171,7 +156,7 @@ object MessageEntranceAnimation : ClickableFeature(), IResolveDex {
             }
             val itemView = itemViewField.get(holder) as View
 
-            val item = methodChattingAdapterGetItem.method.invoke(adapter, position)!!
+            val item = adapterGetItemMethod.invoke(adapter, position)!!
             val msgInfo = MessageInfo(item)
             val msgId = msgInfo.id
 

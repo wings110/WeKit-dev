@@ -2,6 +2,7 @@ package dev.ujhhgtg.wekit.features.items.chat
 
 import android.annotation.SuppressLint
 import android.graphics.Color
+import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -53,11 +54,17 @@ import dev.ujhhgtg.wekit.utils.android.showToast
 import dev.ujhhgtg.wekit.utils.formatEpoch
 import java.lang.reflect.Field
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 const val READ_RECEIPTS_MESSAGE_ID_TAG = 0x7E000010
 const val READ_RECEIPTS_BINDING_GENERATION_TAG = 0x7E000011
 const val READ_RECEIPTS_COUNT_TAG = 0x7E000012
 const val READ_RECEIPTS_NATIVE_TEXT_TAG = 0x7E000013
+private const val MSG_TIME_LAYOUT_STATE_TAG = 0x7E000014
+
+private const val LAYOUT_MODE_CENTER = 1
+private const val LAYOUT_MODE_END = 2
+private const val LAYOUT_MODE_START = 3
 
 data class ReadReceiptCountState(val count: Int?)
 
@@ -89,8 +96,23 @@ object MessageTimeEnhancements : ClickableFeature(),
     private val noTimeTvFieldClasses = ConcurrentHashMap.newKeySet<Class<*>>()
     private val parsedColorCache = ConcurrentHashMap<String, Int>()
 
+    // 缓存与屏幕密度相关的像素尺寸，避免列表滑动时每条消息重复调用 applyDimension
+    @Volatile private var cachedDensity = -1f
+    @Volatile private var cachedEdgeMarginPx = 0
+    @Volatile private var cachedVerticalPaddingPx = 0
+
+    private fun ensureDimens(metrics: DisplayMetrics) {
+        val d = metrics.density
+        if (d != cachedDensity) {
+            cachedEdgeMarginPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12f, metrics).toInt()
+            cachedVerticalPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2f, metrics).toInt()
+            cachedDensity = d
+        }
+    }
+
     private fun getFormattedText(msgInfo: MessageInfo): String {
         var result = displayFormat
+        if ('$' !in result) return result
 
         if (result.contains($$"$time")) {
             val timeStr = formatEpoch(msgInfo.createTime, timeFormat)
@@ -192,8 +214,11 @@ object MessageTimeEnhancements : ClickableFeature(),
         val localizedReadText = readReceiptCount?.let {
             localizedChatString(R.string.chat_read_receipts_count, it)
         }
-        time.text = renderReadReceiptText(baseText, localizedReadText, enhancementActive)
-        if (forceVisible || isAlwaysVisible) {
+        val finalText = renderReadReceiptText(baseText, localizedReadText, enhancementActive)
+        if (time.text?.toString() != finalText) {
+            time.text = finalText
+        }
+        if ((forceVisible || isAlwaysVisible) && time.visibility != View.VISIBLE) {
             time.visibility = View.VISIBLE
         }
 
@@ -201,50 +226,65 @@ object MessageTimeEnhancements : ClickableFeature(),
 
         val rawColor = if (context.isDarkMode) textColorDark else textColorLight
         val parsedColor = parsedColorCache.computeIfAbsent(rawColor) { runCatching { it.toColorInt() }.getOrElse { Color.GRAY } }
-        time.setTextColor(parsedColor)
+        if (time.currentTextColor != parsedColor) {
+            time.setTextColor(parsedColor)
+        }
 
-        time.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
+        val metrics = context.resources.displayMetrics
+        val targetSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat(), metrics)
+        if (abs(time.textSize - targetSizePx) > 0.5f) {
+            time.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
+        }
 
-        val edgeMarginPx = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            12f,
-            context.resources.displayMetrics
-        ).toInt()
+        ensureDimens(metrics)
+        val edgeMarginPx = cachedEdgeMarginPx
+        val verticalPaddingPx = cachedVerticalPaddingPx
 
-        val verticalPaddingPx = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            2f,
-            context.resources.displayMetrics
-        ).toInt()
-        time.setPadding(time.paddingLeft, verticalPaddingPx, time.paddingRight, verticalPaddingPx)
+        if (time.paddingTop != verticalPaddingPx || time.paddingBottom != verticalPaddingPx) {
+            time.setPadding(time.paddingLeft, verticalPaddingPx, time.paddingRight, verticalPaddingPx)
+        }
 
         val lp = time.layoutParams as? RelativeLayout.LayoutParams
         if (lp != null) {
-            if (isAlwaysCentered || msgInfo.type?.isSystem == true) {
-                lp.addRule(RelativeLayout.CENTER_HORIZONTAL)
-                lp.removeRule(RelativeLayout.ALIGN_PARENT_START)
-                lp.removeRule(RelativeLayout.ALIGN_PARENT_END)
-                lp.marginStart = 0
-                lp.marginEnd = 0
-                time.gravity = Gravity.CENTER_HORIZONTAL
-            } else {
-                lp.removeRule(RelativeLayout.CENTER_HORIZONTAL)
-
-                if (msgInfo.isSelfSender) {
-                    lp.removeRule(RelativeLayout.ALIGN_PARENT_START)
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_END)
-                    lp.marginEnd = edgeMarginPx
-                    lp.marginStart = 0
-                    time.gravity = Gravity.END
-                } else {
-                    lp.removeRule(RelativeLayout.ALIGN_PARENT_END)
-                    lp.addRule(RelativeLayout.ALIGN_PARENT_START)
-                    lp.marginStart = edgeMarginPx
-                    lp.marginEnd = 0
-                    time.gravity = Gravity.START
-                }
+            val targetMode = when {
+                isAlwaysCentered || msgInfo.type?.isSystem == true -> LAYOUT_MODE_CENTER
+                msgInfo.isSelfSender -> LAYOUT_MODE_END
+                else -> LAYOUT_MODE_START
             }
-            time.layoutParams = lp
+            // 将对齐模式与边距打包为单一 Int 状态，状态未变化时跳过 LayoutParams 重写与 requestLayout
+            val desiredLayoutState = (targetMode shl 24) or (edgeMarginPx and 0x00FFFFFF)
+            val currentLayoutState = time.getTag(MSG_TIME_LAYOUT_STATE_TAG) as? Int
+
+            if (currentLayoutState != desiredLayoutState) {
+                when (targetMode) {
+                    LAYOUT_MODE_CENTER -> {
+                        lp.addRule(RelativeLayout.CENTER_HORIZONTAL)
+                        lp.removeRule(RelativeLayout.ALIGN_PARENT_START)
+                        lp.removeRule(RelativeLayout.ALIGN_PARENT_END)
+                        lp.marginStart = 0
+                        lp.marginEnd = 0
+                        time.gravity = Gravity.CENTER_HORIZONTAL
+                    }
+                    LAYOUT_MODE_END -> {
+                        lp.removeRule(RelativeLayout.CENTER_HORIZONTAL)
+                        lp.removeRule(RelativeLayout.ALIGN_PARENT_START)
+                        lp.addRule(RelativeLayout.ALIGN_PARENT_END)
+                        lp.marginEnd = edgeMarginPx
+                        lp.marginStart = 0
+                        time.gravity = Gravity.END
+                    }
+                    else -> {
+                        lp.removeRule(RelativeLayout.CENTER_HORIZONTAL)
+                        lp.removeRule(RelativeLayout.ALIGN_PARENT_END)
+                        lp.addRule(RelativeLayout.ALIGN_PARENT_START)
+                        lp.marginStart = edgeMarginPx
+                        lp.marginEnd = 0
+                        time.gravity = Gravity.START
+                    }
+                }
+                time.layoutParams = lp
+                time.setTag(MSG_TIME_LAYOUT_STATE_TAG, desiredLayoutState)
+            }
         }
     }
 

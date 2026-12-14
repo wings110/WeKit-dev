@@ -17,7 +17,10 @@ import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.reflection.BString
 import dev.ujhhgtg.wekit.utils.reflection.StrArr
+import dev.ujhhgtg.wekit.utils.reflection.bool
 import dev.ujhhgtg.wekit.utils.reflection.int
+import dev.ujhhgtg.wekit.utils.reflection.long
+import dev.ujhhgtg.wekit.utils.reflection.void
 
 object AntiMomentCommentsDelete : SwitchFeature(), IResolveDex {
 
@@ -36,54 +39,64 @@ object AntiMomentCommentsDelete : SwitchFeature(), IResolveDex {
     // Share the same marker string as the moments-level feature.
     private val INTERCEPT_MARKER get() = AntiMomentsDelete.INTERCEPT_MARKER
 
-    // ── dex matchers ────────────────────────────────────────────────────────────
+    // ── dex matchers (reinforced with exact signatures for WeChat 8.0.81+) ──────
 
-    // Safety-net: low-level SQL executor inside SnsSqliteDB / SnsCommentStorage
+    // Safety-net: low-level SQL executor inside SnsSqliteDB (q2.B / q2.I)
     private val methodSnsSqliteDbExecSql1 by dexMethod {
         matcher {
             usingEqStrings("com.tencent.mm.plugin.sns.storage.SnsSqliteDB", "execSQL")
-            paramCount = 2
+            paramTypes(BString, BString)
+            returnType(bool)
         }
     }
     private val methodSnsSqliteDbExecSql2 by dexMethod(allowFailure = true) {
         matcher {
             usingEqStrings("com.tencent.mm.plugin.sns.storage.SnsSqliteDB", "execSQL")
             paramCount = 3
+            returnType(bool)
         }
     }
 
-    // SnsCommentStorage.deleteComment(snsId, commentSvrId, type)
+    // SnsCommentStorage.deleteComment(snsId, commentSvrId, type) -> w1.E1(long, long, int)
     private val methodSnsCommentStorageDeleteComment by dexMethod {
         matcher {
             usingEqStrings("deleteComment", "com.tencent.mm.plugin.sns.storage.SnsCommentStorage")
+            paramTypes(long, long, int)
+            returnType(bool)
         }
     }
 
-    // SnsCommentStorage.deleteBySnsId(snsId)
+    // SnsCommentStorage.deleteBySnsId(snsId) -> w1.x1(long)
     private val methodSnsCommentStorageDeleteCommentBySnsId by dexMethod {
         matcher {
             usingEqStrings("deleteBySnsId", "com.tencent.mm.plugin.sns.storage.SnsCommentStorage")
+            paramTypes(long)
+            returnType(bool)
         }
     }
 
-    // SnsComment.setCommentDelFlag() — prevents WeChat's in-memory soft-delete flag
+    // SnsComment.setCommentDelFlag() -> v1.q0()
     private val methodSnsCommentSetCommentDelFlag by dexMethod {
         matcher {
             usingEqStrings("setCommentDelFlag", "com.tencent.mm.plugin.sns.storage.SnsComment")
+            paramCount = 0
+            returnType(void)
         }
     }
 
-    // SnsComment.convertFrom(Cursor) — called when WeChat reads a comment row from DB
+    // SnsComment.convertFrom(Cursor) -> v1.convertFrom(Cursor)
     private val methodSnsCommentConvertFromCursor by dexMethod {
         matcher {
             usingEqStrings("convertFrom", "com.tencent.mm.plugin.sns.storage.SnsComment")
+            paramTypes(Cursor::class.java.name)
+            returnType(void)
         }
     }
 
     // ── DB helpers ───────────────────────────────────────────────────────────────
 
     /**
-     * Retrieves the l75.k0 DB handle from a SnsCommentStorage instance.
+     * Retrieves the el5.k0 / l75.k0 DB handle from a SnsCommentStorage instance.
      * w1 (SnsCommentStorage) holds it as the sole non-builtin final instance field.
      */
     private fun getSnsSqliteDb(param: HookParam): Any {
@@ -95,9 +108,7 @@ object AntiMomentCommentsDelete : SwitchFeature(), IResolveDex {
 
     /**
      * update(table, ContentValues, whereClause, whereArgs) — present in all known versions.
-     * 8.0.72: y55.i0.e  |  8.0.74+: l75.k0.p
-     * Using ContentValues avoids the execSQL(table, sql, Object[]) overload that is absent
-     * in older builds, and handles BLOB columns (curActionBuf) natively.
+     * 8.0.72: y55.i0.e  |  8.0.74+: l75.k0.p  |  8.0.81: el5.k0.q
      */
     private fun updateRow(
         param: HookParam,
@@ -112,7 +123,7 @@ object AntiMomentCommentsDelete : SwitchFeature(), IResolveDex {
         }.invoke(table, values, whereClause, whereArgs) as Int
     }
 
-    /** k0.B / y55.i0.j — raw query returning a Cursor */
+    /** el5.k0.C / l75.k0.B — raw query returning a Cursor */
     private fun rawQuery(
         param: HookParam,
         sql: String,
@@ -148,8 +159,6 @@ object AntiMomentCommentsDelete : SwitchFeature(), IResolveDex {
         }
 
         // Rescue comments that were soft-deleted before the module was active.
-        // These rows are still in the DB but carry WeChat's delete bit (bit 0) in commentflag.
-        // hookAfter ensures all fields are populated from the cursor before we inspect them.
         methodSnsCommentConvertFromCursor.hookAfter {
             val flagField = thisObject!!.reflekt().firstField {
                 name = "field_commentflag"
@@ -158,14 +167,10 @@ object AntiMomentCommentsDelete : SwitchFeature(), IResolveDex {
             val flag = flagField.get() as? Int ?: return@hookAfter
 
             // Bit 0 = WeChat's own delete marker; bit 8 = our INTERCEPTED_FLAG.
-            // Only act on rows WeChat deleted but we haven't yet processed.
             if (flag and 1 == 0) return@hookAfter
 
-            // Clear WeChat's delete bit so the comment is treated as live,
-            // and stamp our intercepted bit so markAndBlockDelete skips it on future deletes.
             flagField.set(flag and 1.inv() or INTERCEPTED_FLAG)
 
-            // Inject the visual marker into the comment text in memory.
             val bufField = thisObject!!.reflekt().firstField {
                 name = "field_curActionBuf"
                 superclass()
@@ -198,14 +203,6 @@ object AntiMomentCommentsDelete : SwitchFeature(), IResolveDex {
 
     // ── core logic ───────────────────────────────────────────────────────────────
 
-    /**
-     * Iterates over every comment matching [whereClause], injects [INTERCEPT_MARKER] into
-     * the text field of the curActionBuf protobuf, sets [INTERCEPTED_FLAG] in commentflag,
-     * persists both back to DB, then cancels the deletion by setting result = true.
-     *
-     * Uses rowid for per-row updates so that each comment's curActionBuf is updated
-     * independently (important for deleteBySnsId which may match many rows).
-     */
     private fun markAndBlockDelete(
         param: HookParam,
         whereClause: String,
@@ -221,10 +218,9 @@ object AntiMomentCommentsDelete : SwitchFeature(), IResolveDex {
             cursor.use { cursor ->
                 while (cursor.moveToNext()) {
                     val rowId = cursor.getLong(0)
-                    val actionBuf = cursor.getBlob(1)     // nullable — some rows may have no buf
+                    val actionBuf = cursor.getBlob(1)
                     val currentFlag = cursor.getInt(2)
 
-                    // Skip if already marked (idempotent).
                     if (currentFlag and INTERCEPTED_FLAG != 0) continue
 
                     val newFlag = currentFlag or INTERCEPTED_FLAG
@@ -240,27 +236,15 @@ object AntiMomentCommentsDelete : SwitchFeature(), IResolveDex {
         } catch (e: Exception) {
             WeLogger.e(TAG, "markAndBlockDelete failed", e)
         }
-        // Cancel the deletion regardless of whether the marker injection succeeded.
         param.result = true
     }
 
-    /**
-     * Decodes [buf] as [SnsCommentActionProto], prepends [INTERCEPT_MARKER] to
-     * [SnsCommentActionProto.content] (field 1), and re-encodes.
-     *
-     * For sticker/emoji comments field 1 is null or absent — those return [buf] unchanged.
-     * WeChat renders stickers from the opaque sub-messages at fields 14/16, so a missing
-     * or modified field 1 has no effect on sticker display. The [INTERCEPTED_FLAG] bit in
-     * `commentflag` still marks the row in the DB.
-     *
-     * Returns [buf] unchanged on any parse or encode failure.
-     */
     private fun injectMarkerIntoBuf(buf: ByteArray?): ByteArray {
         if (buf == null || buf.isEmpty()) return buf ?: ByteArray(0)
         return try {
             val proto = SnsCommentActionProto.decode(buf)
             val content = proto.content
-                ?: return buf  // field 1 absent — sticker/emoji comment, nothing to mark
+                ?: return buf
             if (content.contains(INTERCEPT_MARKER)) return buf
             proto.copy(content = "$INTERCEPT_MARKER $content")
                 .encode()

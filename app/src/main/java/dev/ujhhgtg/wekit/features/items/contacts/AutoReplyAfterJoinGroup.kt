@@ -42,7 +42,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.LinkedHashMap
-import java.util.Locale
 
 object AutoReplyAfterJoinGroup : ClickableFeature() {
     override val technicalId = "加入群聊自动回复"
@@ -95,14 +94,29 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
 
         registerUnhook(targetMethod.hookDirectly(object : HookCallback() {
             override fun afterHookedMethod(param: HookParam) {
+                // 1. 未配置有效回复内容或开启白名单却未填拉群人时，直接零开销返回
+                val messages = cachedMessages
+                if (messages.isEmpty()) return
+                val specifyInviter = cachedSpecifyInviter
+                val allowedInviters = cachedInviters
+                if (specifyInviter && allowedInviters.isEmpty()) return
+
                 val msgInfoObj = param.args[0] ?: return
                 val msgInfo = runCatching { MessageInfo(msgInfoObj) }.getOrNull() ?: return
 
-                if (msgInfo.typeCode == 1) return
+                // 2. 快速过滤高频普通聊天消息类型（文本/图片/语音/名片/视频/表情/转账/引用等）
+                when (msgInfo.typeCode) {
+                    1, 3, 34, 42, 43, 47, 48, 49, 50, 62 -> return
+                }
 
+                // 3. 零字符串分配校验是否为群聊 ID
                 val talker = msgInfo.talker
                 if (!talker.isSupportedChatroomId()) return
 
+                // 4. 已回复过的群提前短路，避免重复读取和正则解析
+                if (isAlreadyHandled(talker)) return
+
+                // 5. 仅匹配包含 <sysmsg 且明确为“你”本人进群的系统提示
                 val content = msgInfo.content
                 if (!content.contains("<sysmsg")) return
 
@@ -112,12 +126,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
 
                 if (!isJoinEvent) return
 
-                if (cachedSpecifyInviter) {
-                    val allowedInviters = cachedInviters
-                    if (allowedInviters.isEmpty()) {
-                        WeLogger.d(TAG, "Skip room=$talker: specify inviter mode enabled but inviter list is empty")
-                        return
-                    }
+                if (specifyInviter) {
                     val inviterTokens = extractInviterTokens(content)
                     val matched = inviterTokens.any { it in allowedInviters }
                     if (!matched) {
@@ -129,7 +138,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                     WeLogger.i(TAG, "Instant join event detected room=$talker")
                 }
 
-                submitReplies(talker)
+                submitReplies(talker, messages)
             }
         }))
     }
@@ -270,11 +279,13 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
 
     private fun extractInviterTokens(content: String): Set<String> {
         val result = mutableSetOf<String>()
-        INVITER_LINK_REGEX.findAll(content).forEach { linkMatch ->
-            val linkBody = linkMatch.groupValues[1]
-            MEMBER_TAG_REGEX.findAll(linkBody).forEach { memberMatch ->
-                val value = memberMatch.groupValues[1].trim()
-                if (value.isNotEmpty()) result.add(value)
+        if (content.contains("<link")) {
+            INVITER_LINK_REGEX.findAll(content).forEach { linkMatch ->
+                val linkBody = linkMatch.groupValues[1]
+                MEMBER_TAG_REGEX.findAll(linkBody).forEach { memberMatch ->
+                    val value = memberMatch.groupValues[1].trim()
+                    if (value.isNotEmpty()) result.add(value)
+                }
             }
         }
         if (result.isEmpty()) {
@@ -285,23 +296,37 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
         return result
     }
 
-    private fun submitReplies(roomId: String) {
+    private fun submitReplies(roomId: String, messages: List<String>) {
         if (!markDedupKey(roomId)) return
-        val messages = cachedMessages
         if (messages.isEmpty()) return
         val intervalMs = cachedIntervalMs
 
+        // 第 1 条消息直接在当前后台工作线程零延迟投递到发送队列，避免协程调度排队
+        runCatching {
+            WeMessageApi.sendText(roomId, messages[0])
+            WeLogger.i(TAG, "sent reply[0] immediately to room=$roomId")
+        }.onFailure { e ->
+            WeLogger.w(TAG, "immediate reply[0] failed room=$roomId", e)
+        }
+
+        if (messages.size <= 1) return
+
+        // 仅当配置了多条回复时，才启动协程按间隔发送第 2..N 条
         scope.launch {
             try {
-                messages.forEachIndexed { index, msg ->
-                    WeMessageApi.sendText(roomId, msg)
+                for (index in 1 until messages.size) {
+                    if (intervalMs > 0L) delay(intervalMs)
+                    WeMessageApi.sendText(roomId, messages[index])
                     WeLogger.i(TAG, "sent reply[$index] to room=$roomId")
-                    if (index < messages.size - 1 && intervalMs > 0L) delay(intervalMs)
                 }
             } catch (e: Exception) {
-                WeLogger.w(TAG, "reply submission failed room=$roomId", e)
+                WeLogger.w(TAG, "follow-up reply submission failed room=$roomId", e)
             }
         }
+    }
+
+    private fun isAlreadyHandled(roomId: String): Boolean = synchronized(dedupKeys) {
+        dedupKeys.containsKey(roomId)
     }
 
     private fun markDedupKey(roomId: String): Boolean = synchronized(dedupKeys) {
@@ -312,8 +337,7 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
     }
 
     private fun String.isSupportedChatroomId(): Boolean {
-        val lowerCaseId = lowercase(Locale.ROOT)
-        return lowerCaseId.endsWith("@chatroom") || lowerCaseId.endsWith("@im.chatroom")
+        return endsWith("@chatroom", ignoreCase = true) || endsWith("@im.chatroom", ignoreCase = true)
     }
 
     private fun newScope() = CoroutineScope(Dispatchers.IO + SupervisorJob())
