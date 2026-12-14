@@ -104,21 +104,16 @@ object AutoReplyAfterJoinGroup : ClickableFeature() {
                 val msgInfoObj = param.args[0] ?: return
                 val msgInfo = runCatching { MessageInfo(msgInfoObj) }.getOrNull() ?: return
 
-                // 2. 快速过滤高频普通聊天消息类型（文本/图片/语音/名片/视频/表情/转账/引用等）
-                when (msgInfo.typeCode) {
-                    1, 3, 34, 42, 43, 47, 48, 49, 50, 62 -> return
-                }
-
-                // 3. 零字符串分配校验是否为群聊 ID
+                // 2. 零字符串分配校验是否为群聊 ID（最先拦截全部私聊与公众号消息）
                 val talker = msgInfo.talker
                 if (!talker.isSupportedChatroomId()) return
 
-                // 4. 已回复过的群提前短路，避免重复读取和正则解析
+                // 3. 已回复过的群提前短路，避免重复读取和正则解析
                 if (isAlreadyHandled(talker)) return
 
-                // 5. 仅匹配包含 <sysmsg 且明确为“你”本人进群的系统提示
+                // 4. 仅匹配包含 <sysmsg 且明确为“你”本人进群的系统提示
                 val content = msgInfo.content
-                if (!content.contains("<sysmsg")) return
+                if (content.length < 20 || !content.contains("<sysmsg")) return
 
                 val isJoinEvent = content.contains("邀请你") ||
                     content.contains("你加入了群聊") ||
