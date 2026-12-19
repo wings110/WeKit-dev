@@ -1,6 +1,8 @@
 package dev.ujhhgtg.wekit.features.items.chat
 
 import android.app.Activity
+import android.view.View
+import android.widget.CheckBox
 import dev.ujhhgtg.reflekt.utils.toClass
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
@@ -12,41 +14,51 @@ object AutoEnableSendOriginalMedia : SwitchFeature() {
     override val categoryIds = listOf(FeatureCategoryIds.CHAT)
     override val descriptionRes = R.string.feature_auto_enable_send_original_media_description
 
-    private const val ALBUM_PREVIEW_UI = "com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI"
-    private const val IMAGE_PREVIEW_UI = "com.tencent.mm.plugin.gallery.ui.ImagePreviewUI"
-
     override fun onEnable() {
-        // 1. 适配相册选择页 (AlbumPreviewUI)
-        runCatching {
-            val clazz = ALBUM_PREVIEW_UI.toClass()
-            clazz.getDeclaredMethod("initView").hookAfter {
-                val activity = thisObject as Activity
-                // 先修改 Intent，防止后续其他逻辑再读 Intent
-                activity.intent?.apply {
-                    putExtra("send_raw_img", true)
-                    putExtra("key_send_raw_image", true)
+        // 1. 兼容旧版微信相册与预览页
+        listOf(
+            "com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI",
+            "com.tencent.mm.plugin.gallery.ui.ImagePreviewUI"
+        ).forEach { className ->
+            runCatching {
+                className.toClass().hookBeforeOnCreate {
+                    val activity = thisObject as Activity
+                    activity.intent?.apply {
+                        putExtra("send_raw_img", true)
+                        putExtra("key_send_raw_image", true)
+                    }
                 }
-                // 直接修改原图状态字段 E = true
-                clazz.getDeclaredField("E").apply { isAccessible = true }.set(activity, true)
-                // 调用刷新原图按钮图标的方法 v9(true)
-                clazz.getDeclaredMethod("v9", Boolean::class.javaPrimitiveType)
-                    .apply { isAccessible = true }
-                    .invoke(activity, true)
             }
         }
 
-        // 2. 适配大图预览页 (ImagePreviewUI)
+        // 2. 适配微信 8.0.81 新版相册 (LocalMediaPickerUI -> y14.s1)
         runCatching {
-            val clazz = IMAGE_PREVIEW_UI.toClass()
-            clazz.getDeclaredMethod("initView").hookAfter {
-                val activity = thisObject as Activity
-                activity.intent?.putExtra("send_raw_img", true)
-                // 直接修改原图状态字段 q = true
-                clazz.getDeclaredField("q").apply { isAccessible = true }.set(activity, true)
-                // 调用刷新原图按钮图标的方法 Q8(true)
-                clazz.getDeclaredMethod("Q8", Boolean::class.javaPrimitiveType)
-                    .apply { isAccessible = true }
-                    .invoke(activity, true)
+            val s1Class = "y14.s1".toClass()
+            val methodA = s1Class.declaredMethods.firstOrNull {
+                it.name == "a" && it.parameterTypes.size == 2
+            } ?: return@runCatching
+
+            methodA.hookAfter {
+                val sendBarView = runCatching {
+                    // this.d.invoke() 返回 LocalMediaPickerSendBarView
+                    val fieldD = s1Class.getDeclaredField("d").apply { isAccessible = true }
+                    val fn0 = fieldD.get(thisObject) ?: return@runCatching null
+                    fn0.javaClass.getMethod("invoke").invoke(fn0) as? View
+                }.getOrNull() ?: return@hookAfter
+
+                sendBarView.post {
+                    runCatching {
+                        val checkBox = sendBarView.findViewById<View>(0x7f0a4ff7) ?: return@post
+                        // WeCheckBox 继承自 CompoundButton/CheckBox，支持 isChecked
+                        val isChecked = (checkBox as? CheckBox)?.isChecked
+                            ?: checkBox.javaClass.getMethod("isChecked").invoke(checkBox) as? Boolean
+                            ?: false
+                        if (!isChecked) {
+                            // 触发原图容器点击事件，走微信原生状态更新逻辑
+                            (checkBox.parent as? View)?.performClick() ?: checkBox.performClick()
+                        }
+                    }
+                }
             }
         }
     }

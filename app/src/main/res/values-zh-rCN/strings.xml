@@ -188,7 +188,7 @@
     <string name="agent_skills_title">技能</string>
     <string name="agent_skills_summary">任务操作手册，可被 LLM 动态发现并按需加载</string>
     <string name="agent_triggers_title">触发器</string>
-    <string name="agent_triggers_summary">定时 / 新消息 / 数据库事件自动唤起 AI，支持会话级与全局触发器</string>
+    <string name="agent_triggers_summary">定时 / 新消息 / 数据库事件勾选唤起 AI，支持会话级与全局触发器</string>
     <string name="agent_section_defaults">默认</string>
     <string name="agent_default_model_title">默认模型</string>
     <string name="agent_default_permission_level_title">默认权限等级</string>
@@ -592,6 +592,8 @@
     <string name="feature_auto_speech_to_text_name">自动语音转文字</string>
     <string name="feature_auto_speech_to_text_description">自动将语音消息转为文字</string>
     <string name="feature_auto_view_original_media_name">自动查看原图</string>
+    <string name="feature_auto_select_live_photo_name">自动勾选实况照片</string>
+    <string name="feature_auto_select_live_photo_description">发图时自动勾选「实况」，默认关闭</string>
     <string name="feature_auto_view_original_media_description">在打开图片和视频时自动点击查看原图</string>
     <string name="feature_batch_revoke_name">批量撤回</string>
     <string name="feature_batch_revoke_description">向消息长按菜单添加菜单项, 可批量撤回消息</string>

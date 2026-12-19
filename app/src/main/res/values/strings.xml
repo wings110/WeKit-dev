@@ -630,6 +630,8 @@
     <string name="feature_auto_speech_to_text_description">Automatically convert voice messages to text</string>
     <string name="feature_auto_view_original_media_name">Automatically view original image</string>
     <string name="feature_auto_view_original_media_description">Automatically click to view the original image when opening pictures and videos</string>
+    <string name="feature_auto_select_live_photo_name">Auto-select Live Photo</string>
+    <string name="feature_auto_select_live_photo_description">Automatically check &quot;Live Photo&quot; when sending images (disabled by default)</string>
     <string name="feature_batch_revoke_name">Batch recall messages</string>
     <string name="feature_batch_revoke_description">Add menu items to the message long press menu to recall messages in batches</string>
     <string name="feature_block_abnormal_size_stickers_name">Block oversized stickers</string>
