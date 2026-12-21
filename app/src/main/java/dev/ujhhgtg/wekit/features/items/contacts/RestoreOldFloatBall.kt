@@ -17,7 +17,6 @@ object RestoreOldFloatBall : SwitchFeature() {
     override val descriptionRes = R.string.feature_restore_old_float_ball_description
     override val defaultEnabled: Boolean = false
 
-    // 同时在主进程和小程序子进程加载
     override val targetProcesses: Set<TargetProcess> = setOf(
         TargetProcess.MAIN,
         TargetProcess.APPBRAND,
@@ -28,41 +27,34 @@ object RestoreOldFloatBall : SwitchFeature() {
     private const val CLASS_VP1_B = "vp1.b"
     private const val CLASS_APPBRAND_MENU_Y0 = "com.tencent.mm.plugin.appbrand.menu.y0"
     private const val CLASS_MULTITASK_SERVICE = "com.tencent.mm.plugin.multitask.u2"
-    private const val CLASS_OLD_UI_MANAGER = "com.tencent.mm.plugin.multitask.k3"
+    private const val CLASS_MULTITASK_L2 = "com.tencent.mm.plugin.multitask.l2"
+    private const val CLASS_MULTITASK_INFO = "com.tencent.mm.plugin.multitask.model.MultiTaskInfo"
+    private const val CLASS_NEW_UI_MANAGER = "kw3.t"
 
     override fun onEnable() {
         val cl = HostInfo.application.classLoader
 
-        // 1. 核心：Hook u2#Yj() -> 强制返回旧版 UI 管理器 k3 单例（跳过 x2 / kw3.t 新版右侧竖向胶囊）
+        // 1. 拦截新版右侧竖向 ⋮ 胶囊 (kw3.t#n)
         runCatching {
-            val u2Class = cl.loadClass(CLASS_MULTITASK_SERVICE)
-            val k3Class = cl.loadClass(CLASS_OLD_UI_MANAGER)
-            val eField = k3Class.getDeclaredField("e").apply { isAccessible = true }
-            val yjMethod = u2Class.getDeclaredMethod("Yj")
+            val tClass = cl.loadClass(CLASS_NEW_UI_MANAGER)
+            val infoClass = cl.loadClass(CLASS_MULTITASK_INFO)
+            val aClass = cl.loadClass("x16.a")
+            val nMethod = tClass.getDeclaredMethod("n", infoClass, aClass)
 
-            registerUnhook(yjMethod.hookDirectly(object : HookCallback() {
+            registerUnhook(nMethod.hookDirectly(object : HookCallback() {
                 override fun beforeHookedMethod(param: HookParam) {
-                    val cached = eField.get(null)
-                    if (cached != null) {
-                        param.result = cached
-                        return
-                    }
-                    synchronized(k3Class) {
-                        var instance = eField.get(null)
-                        if (instance == null) {
-                            instance = k3Class.getDeclaredConstructor().newInstance()
-                            eField.set(null, instance)
-                        }
-                        param.result = instance
-                    }
+                    val info = param.args.getOrNull(0)
+                    // 阻止创建/弹出新版右侧竖向胶囊
+                    param.result = null
+                    WeLogger.i(TAG, "Blocked new vertical capsule (kw3.t#n), info=$info")
                 }
             }))
-            WeLogger.i(TAG, "Hooked $CLASS_MULTITASK_SERVICE#Yj -> $CLASS_OLD_UI_MANAGER")
+            WeLogger.i(TAG, "Hooked $CLASS_NEW_UI_MANAGER#n")
         }.onFailure { e ->
-            WeLogger.w(TAG, "Failed to hook $CLASS_MULTITASK_SERVICE#Yj", e)
+            WeLogger.w(TAG, "Failed to hook $CLASS_NEW_UI_MANAGER#n", e)
         }
 
-        // 2. Hook u2#hk() -> false（阻止 aw3.w.U/Z 走新版飞星动画与新版迁移提示）
+        // 2. Hook u2#hk() -> false（阻止飞星动画、新版迁移提示，并解除 MultiTaskUIC.X7 的侧滑限制）
         runCatching {
             val u2Class = cl.loadClass(CLASS_MULTITASK_SERVICE)
             val hkMethod = u2Class.getDeclaredMethod("hk")
@@ -76,7 +68,28 @@ object RestoreOldFloatBall : SwitchFeature() {
             WeLogger.w(TAG, "Failed to hook $CLASS_MULTITASK_SERVICE#hk", e)
         }
 
-        // 3. Hook vp1.b#a() -> false（阻止 vp1.d 构造时挂载新版迁移器 vp1.c）
+        // 3. 解除 MultiTaskUIC.X7(boolean) 的侧滑隐藏限制，保证首页可滑出旧版毛玻璃卡片页
+        runCatching {
+            val uicClass = cl.loadClass("com.tencent.mm.plugin.multitask.ui.uic.MultiTaskUIC")
+            val x7Method = uicClass.getDeclaredMethod("X7", Boolean::class.javaPrimitiveType)
+            registerUnhook(x7Method.hookDirectly(object : HookCallback() {
+                override fun beforeHookedMethod(param: HookParam) {
+                    // 保证传入 true 时尽量不被迁移逻辑拦成 false
+                    if (param.args.getOrNull(0) == false) return
+                    val l2Class = cl.loadClass(CLASS_MULTITASK_L2)
+                    val yField = l2Class.getDeclaredField("y").apply { isAccessible = true }
+                    val uic = yField.get(null)
+                    if (uic == param.thisObject) {
+                        WeLogger.d(TAG, "MultiTaskUIC#X7 allowed")
+                    }
+                }
+            }))
+            WeLogger.i(TAG, "Hooked MultiTaskUIC#X7")
+        }.onFailure { e ->
+            WeLogger.w(TAG, "Failed to hook MultiTaskUIC#X7", e)
+        }
+
+        // 4. Hook vp1.b#a() -> false（阻止 vp1.d 构造时挂载新版迁移器 vp1.c）
         runCatching {
             val vp1bClass = cl.loadClass(CLASS_VP1_B)
             val aMethod = vp1bClass.getDeclaredMethod("a")
@@ -90,7 +103,7 @@ object RestoreOldFloatBall : SwitchFeature() {
             WeLogger.w(TAG, "Failed to hook $CLASS_VP1_B#a", e)
         }
 
-        // 4. Hook y0#run() -> 跳过星标/kk() 判断，直接调用 s3.e(true) 触发旧版浮窗入口
+        // 5. Hook y0#run() -> 跳过星标/kk() 判断，直接调用 s3.e(true) 触发旧版浮窗入口
         runCatching {
             val y0Class = cl.loadClass(CLASS_APPBRAND_MENU_Y0)
             val dField = y0Class.getDeclaredField("d").apply { isAccessible = true }
