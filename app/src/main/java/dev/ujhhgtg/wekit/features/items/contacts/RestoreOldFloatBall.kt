@@ -1,5 +1,6 @@
 package dev.ujhhgtg.wekit.features.items.contacts
 
+import android.view.View
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.core.SwitchFeature
@@ -30,9 +31,36 @@ object RestoreOldFloatBall : SwitchFeature() {
     private const val CLASS_MULTITASK_UIC = "com.tencent.mm.plugin.multitask.ui.uic.MultiTaskUIC"
     private const val CLASS_MULTITASK_INFO = "com.tencent.mm.plugin.multitask.model.MultiTaskInfo"
     private const val CLASS_NEW_UI_MANAGER = "kw3.t"
+    private const val CLASS_NEW_FLOAT_BALL_VIEW = "com.tencent.mm.plugin.multitask.ui.floatball.MultiTaskNewFloatBallView"
 
     override fun onEnable() {
         val cl = HostInfo.application.classLoader
+
+        // 0. 视图层直接隐藏新版竖向 ⋮ 胶囊，不管它从哪个入口创建/显示
+        runCatching {
+            val viewClass = cl.loadClass(CLASS_NEW_FLOAT_BALL_VIEW)
+            val setVisMethod = viewClass.getDeclaredMethod("setVisibility", Int::class.javaPrimitiveType)
+            registerUnhook(setVisMethod.hookDirectly(object : HookCallback() {
+                override fun beforeHookedMethod(param: HookParam) {
+                    if (param.args[0] != View.GONE) {
+                        param.args[0] = View.GONE
+                    }
+                }
+            }))
+
+            val attachMethod = viewClass.getDeclaredMethod("onAttachedToWindow")
+            registerUnhook(attachMethod.hookDirectly(object : HookCallback() {
+                override fun afterHookedMethod(param: HookParam) {
+                    val v = param.thisObject as? View ?: return
+                    v.alpha = 0f
+                    v.visibility = View.GONE
+                    WeLogger.i(TAG, "Forced MultiTaskNewFloatBallView GONE on attach")
+                }
+            }))
+            WeLogger.i(TAG, "Hooked $CLASS_NEW_FLOAT_BALL_VIEW -> force GONE")
+        }.onFailure { e ->
+            WeLogger.w(TAG, "Failed to hook $CLASS_NEW_FLOAT_BALL_VIEW", e)
+        }
 
         // 1. 彻底拦死 kw3.t#l()（物理阻止新版竖向 ⋮ 胶囊 attach 到 WindowManager）
         runCatching {
