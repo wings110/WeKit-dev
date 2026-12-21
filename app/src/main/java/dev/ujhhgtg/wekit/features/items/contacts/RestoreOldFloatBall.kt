@@ -18,40 +18,64 @@ object RestoreOldFloatBall : SwitchFeature() {
 
     private const val TAG = "RestoreOldFloatBall"
 
-    private const val CLASS_PLUGIN_MULTI_TASK = "com.tencent.mm.plugin.multitask.l2"
-    private const val CLASS_PLUGIN_MULTI_TASK_SERVICE = "com.tencent.mm.plugin.multitask.u2"
+    private const val CLASS_VP1_B = "vp1.b"
+    private const val CLASS_APPBRAND_MENU_Y0 = "com.tencent.mm.plugin.appbrand.menu.y0"
+    private const val CLASS_MULTITASK_SERVICE = "com.tencent.mm.plugin.multitask.u2"
 
     override fun onEnable() {
         val cl = HostInfo.application.classLoader
 
-        // 1. Hook com.tencent.mm.plugin.multitask.l2 的三个核心开关方法 -> false
+        // 1. Hook u2#hk() -> false（阻止 aw3.w.U/Z 走新版飞星动画与新版迁移提示）
         runCatching {
-            val l2Class = cl.loadClass(CLASS_PLUGIN_MULTI_TASK)
-            listOf("Yj", "Zj", "kk").forEach { methodName ->
-                val method = l2Class.getDeclaredMethod(methodName)
-                registerUnhook(method.hookDirectly(object : HookCallback() {
-                    override fun beforeHookedMethod(param: HookParam) {
-                        param.result = false
-                    }
-                }))
-            }
-            WeLogger.i(TAG, "Hooked $CLASS_PLUGIN_MULTI_TASK#{Yj, Zj, kk} -> false")
-        }.onFailure { e ->
-            WeLogger.w(TAG, "Failed to hook $CLASS_PLUGIN_MULTI_TASK", e)
-        }
-
-        // 2. Hook com.tencent.mm.plugin.multitask.u2#hk() -> false（关闭迁移引导态与子进程镜像读取）
-        runCatching {
-            val u2Class = cl.loadClass(CLASS_PLUGIN_MULTI_TASK_SERVICE)
+            val u2Class = cl.loadClass(CLASS_MULTITASK_SERVICE)
             val hkMethod = u2Class.getDeclaredMethod("hk")
             registerUnhook(hkMethod.hookDirectly(object : HookCallback() {
                 override fun beforeHookedMethod(param: HookParam) {
                     param.result = false
                 }
             }))
-            WeLogger.i(TAG, "Hooked $CLASS_PLUGIN_MULTI_TASK_SERVICE#hk -> false")
+            WeLogger.i(TAG, "Hooked $CLASS_MULTITASK_SERVICE#hk -> false")
         }.onFailure { e ->
-            WeLogger.w(TAG, "Failed to hook $CLASS_PLUGIN_MULTI_TASK_SERVICE#hk", e)
+            WeLogger.w(TAG, "Failed to hook $CLASS_MULTITASK_SERVICE#hk", e)
+        }
+
+        // 2. Hook vp1.b#a() -> false（阻止 vp1.d 构造时挂载新版迁移器 vp1.c）
+        runCatching {
+            val vp1bClass = cl.loadClass(CLASS_VP1_B)
+            val aMethod = vp1bClass.getDeclaredMethod("a")
+            registerUnhook(aMethod.hookDirectly(object : HookCallback() {
+                override fun beforeHookedMethod(param: HookParam) {
+                    param.result = false
+                }
+            }))
+            WeLogger.i(TAG, "Hooked $CLASS_VP1_B#a -> false")
+        }.onFailure { e ->
+            WeLogger.w(TAG, "Failed to hook $CLASS_VP1_B#a", e)
+        }
+
+        // 3. Hook y0#run() -> 跳过星标/kk() 判断，直接调用 s3.e(true) 触发旧版浮窗入口
+        runCatching {
+            val y0Class = cl.loadClass(CLASS_APPBRAND_MENU_Y0)
+            val dField = y0Class.getDeclaredField("d").apply { isAccessible = true }
+            val runMethod = y0Class.getDeclaredMethod("run")
+
+            registerUnhook(runMethod.hookDirectly(object : HookCallback() {
+                override fun beforeHookedMethod(param: HookParam) {
+                    val h7Var = dField.get(param.thisObject) ?: return
+                    val s3 = h7Var.javaClass.getMethod("s3").invoke(h7Var) ?: run {
+                        WeLogger.w(TAG, "performItemClick, no float ball helper (s3 is null)")
+                        param.result = null
+                        return
+                    }
+                    // 调用 vp1.d#e(true) -> aw3.b.e(true) -> aw3.w.u(true, 8)
+                    s3.javaClass.getMethod("e", Boolean::class.javaPrimitiveType).invoke(s3, true)
+                    WeLogger.i(TAG, "Forced legacy float ball via s3.e(true)")
+                    param.result = null
+                }
+            }))
+            WeLogger.i(TAG, "Hooked $CLASS_APPBRAND_MENU_Y0#run")
+        }.onFailure { e ->
+            WeLogger.w(TAG, "Failed to hook $CLASS_APPBRAND_MENU_Y0#run", e)
         }
     }
 
