@@ -121,18 +121,26 @@ object RestoreOldFloatBall : SwitchFeature() {
             val onResumeMethod = uicClass.getDeclaredMethod("onResume")
 
             val hasCardsFallback: (Any) -> Boolean = { uic ->
-                val byA8 = (runCatching { a8Method.invoke(uic) as? Boolean }.getOrNull()) == true
+                val byA8 = runCatching { a8Method.invoke(uic) as? Boolean }.getOrNull() == true
                 if (byA8) {
                     true
                 } else {
-                    runCatching {
+                    val fallback = runCatching {
                         val iVar = gField.get(uic) ?: return@runCatching false
-                        val aMethod = iVar.javaClass.getMethod("a", Int::class.javaPrimitiveType, String::class.java)
-                        val v1Var = aMethod.invoke(iVar, 0, "MultiTaskForMinusScreen") ?: return@runCatching false
-                        val listField = v1Var.javaClass.getDeclaredField("g").apply { isAccessible = true }
+                        val aMethod = iVar.javaClass.getMethod(
+                            "a",
+                            Int::class.javaPrimitiveType,
+                            String::class.java,
+                        )
+                        val v1Var = aMethod.invoke(iVar, 0, "MultiTaskForMinusScreen")
+                            ?: return@runCatching false
+                        val listField = v1Var.javaClass.getDeclaredField("g").apply {
+                            isAccessible = true
+                        }
                         val list = listField.get(v1Var) as? Collection<*>
-                        !list.isNullOrEmpty()
-                    }.getOrDefault(false)
+                        list != null && list.isNotEmpty()
+                    }
+                    fallback.getOrDefault(false)
                 }
             }
 
@@ -140,7 +148,7 @@ object RestoreOldFloatBall : SwitchFeature() {
                 runCatching {
                     val dotsView = hField.get(uic) as? ImageView
                     val hasMultiTask = hasCardsFallback(uic)
-                    val inPanel = (runCatching { c8Method.invoke(uic) as? Boolean }.getOrNull()) == true
+                    val inPanel = runCatching { c8Method.invoke(uic) as? Boolean }.getOrNull() == true
                     WeLogger.d(
                         TAG,
                         "syncEntryDots($source): dotsView=${dotsView != null}, hasMultiTask=$hasMultiTask, inPanel=$inPanel",
