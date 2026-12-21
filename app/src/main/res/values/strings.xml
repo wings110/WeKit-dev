@@ -3864,6 +3864,8 @@
     <string name="monet_user_all">All users</string>
     <string name="monet_generate">Generate</string>
     <string name="feature_show_friend_add_time_name">Show friend added time</string>
+    <string name="feature_restore_old_float_ball_name">Restore Legacy Floating Window</string>
+    <string name="feature_restore_old_float_ball_description">Disable the new star migration prompt and restore the legacy WeChat "••" floating window style (restart WeChat to take effect)</string>
     <string name="feature_show_friend_add_time_description">Display when a friend was added in the contact profile header</string>
     <string name="feature_we_contact_header_api_name">Contact profile header extensions</string>
     <string name="contacts_add_time_value">Added: %1$s</string>

@@ -3892,6 +3892,8 @@
     <string name="monet_user_all">全部用户</string>
     <string name="monet_generate">生成</string>
     <string name="feature_show_friend_add_time_name">显示好友添加时间</string>
+    <string name="feature_restore_old_float_ball_name">切换旧版本悬浮窗</string>
+    <string name="feature_restore_old_float_ball_description">关闭新版星标迁移引导，尝试恢复微信旧版「••」浮窗样式（需重启微信生效）</string>
     <string name="feature_show_friend_add_time_description">在联系人详情头部显示好友添加时间</string>
     <string name="feature_we_contact_header_api_name">联系人详情头部扩展</string>
     <string name="contacts_add_time_value">添加时间: %1$s</string>
