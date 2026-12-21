@@ -1,5 +1,7 @@
 package dev.ujhhgtg.wekit.features.items.contacts
 
+import android.view.View
+import android.widget.ImageView
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.core.SwitchFeature
@@ -107,21 +109,75 @@ object RestoreOldFloatBall : SwitchFeature() {
             WeLogger.w(TAG, "Failed to hook $CLASS_VP1_B#a", e)
         }
 
-        // 6. 放开 MultiTaskUIC#X7 的首页侧滑（确保左边缘右滑可拉出毛玻璃卡片页）
+        // 6. 放开 MultiTaskUIC#X7 侧滑，并根据是否有浮窗卡片同步首页左上角「··」入口显示
         runCatching {
             val uicClass = cl.loadClass(CLASS_MULTITASK_UIC)
             val dField = uicClass.getDeclaredField("d").apply { isAccessible = true }
+            val gField = uicClass.getDeclaredField("g").apply { isAccessible = true }
+            val hField = uicClass.getDeclaredField("h").apply { isAccessible = true }
+            val a8Method = uicClass.getDeclaredMethod("a8")
+            val c8Method = uicClass.getDeclaredMethod("c8")
             val x7Method = uicClass.getDeclaredMethod("X7", Boolean::class.javaPrimitiveType)
+            val onResumeMethod = uicClass.getDeclaredMethod("onResume")
+
+            val hasCardsFallback: (Any) -> Boolean = { uic ->
+                val byA8 = (runCatching { a8Method.invoke(uic) as? Boolean }.getOrNull()) == true
+                if (byA8) {
+                    true
+                } else {
+                    runCatching {
+                        val iVar = gField.get(uic) ?: return@runCatching false
+                        val aMethod = iVar.javaClass.getMethod("a", Int::class.javaPrimitiveType, String::class.java)
+                        val v1Var = aMethod.invoke(iVar, 0, "MultiTaskForMinusScreen") ?: return@runCatching false
+                        val listField = v1Var.javaClass.getDeclaredField("g").apply { isAccessible = true }
+                        val list = listField.get(v1Var) as? Collection<*>
+                        !list.isNullOrEmpty()
+                    }.getOrDefault(false)
+                }
+            }
+
+            val syncEntryDots: (Any, String) -> Unit = { uic, source ->
+                runCatching {
+                    val dotsView = hField.get(uic) as? ImageView
+                    val hasMultiTask = hasCardsFallback(uic)
+                    val inPanel = (runCatching { c8Method.invoke(uic) as? Boolean }.getOrNull()) == true
+                    WeLogger.d(
+                        TAG,
+                        "syncEntryDots($source): dotsView=${dotsView != null}, hasMultiTask=$hasMultiTask, inPanel=$inPanel",
+                    )
+                    if (dotsView != null) {
+                        dotsView.post {
+                            if (hasMultiTask && !inPanel) {
+                                dotsView.visibility = View.VISIBLE
+                                dotsView.alpha = 1.0f
+                            } else {
+                                dotsView.alpha = 0.0f
+                            }
+                        }
+                    }
+                }
+            }
+
             registerUnhook(x7Method.hookDirectly(object : HookCallback() {
                 override fun afterHookedMethod(param: HookParam) {
-                    val eVar = dField.get(param.thisObject) ?: return
+                    val uic = param.thisObject ?: return
+                    val eVar = dField.get(uic) ?: return
                     eVar.javaClass.getMethod("setCanSlide", Boolean::class.javaPrimitiveType)
                         .invoke(eVar, true)
+                    syncEntryDots(uic, "X7")
                 }
             }))
-            WeLogger.i(TAG, "Hooked MultiTaskUIC#X7 -> force setCanSlide(true)")
+
+            registerUnhook(onResumeMethod.hookDirectly(object : HookCallback() {
+                override fun afterHookedMethod(param: HookParam) {
+                    val uic = param.thisObject ?: return
+                    syncEntryDots(uic, "onResume")
+                }
+            }))
+
+            WeLogger.i(TAG, "Hooked MultiTaskUIC#X7 & onResume -> force slide + sync entry dots")
         }.onFailure { e ->
-            WeLogger.w(TAG, "Failed to hook MultiTaskUIC#X7", e)
+            WeLogger.w(TAG, "Failed to hook MultiTaskUIC", e)
         }
     }
 
