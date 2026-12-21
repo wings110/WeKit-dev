@@ -1,6 +1,8 @@
 package dev.ujhhgtg.wekit.features.items.contacts
 
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.core.SwitchFeature
@@ -36,7 +38,45 @@ object RestoreOldFloatBall : SwitchFeature() {
     override fun onEnable() {
         val cl = HostInfo.application.classLoader
 
-        // 0. 视图层直接隐藏新版竖向 ⋮ 胶囊，不管它从哪个入口创建/显示
+        // 0. 临时诊断：打印所有悬浮窗 addView 的 View 类名、尺寸、坐标与调用栈
+        runCatching {
+            val wmImpl = cl.loadClass("android.view.WindowManagerImpl")
+            val addViewMethod = wmImpl.getDeclaredMethod(
+                "addView",
+                View::class.java,
+                ViewGroup.LayoutParams::class.java,
+            )
+            registerUnhook(addViewMethod.hookDirectly(object : HookCallback() {
+                override fun beforeHookedMethod(param: HookParam) {
+                    val v = param.args.getOrNull(0) as? View ?: return
+                    val lp = param.args.getOrNull(1) as? WindowManager.LayoutParams
+                    val isOverlay = lp?.type == 2038 || lp?.type == 2002 || lp?.type == 2003
+                    val name = v.javaClass.name
+                    if (isOverlay ||
+                        name.contains("Float", true) ||
+                        name.contains("Ball", true) ||
+                        name.contains("MultiTask", true)
+                    ) {
+                        val stack = Throwable().stackTrace
+                            .filter {
+                                it.className.startsWith("com.tencent.mm") ||
+                                    it.className.startsWith("kw3")
+                            }
+                            .take(6)
+                            .joinToString(" <- ") { "${it.className}#${it.methodName}:${it.lineNumber}" }
+                        WeLogger.i(
+                            TAG,
+                            "addView: view=$name, type=${lp?.type}, w=${lp?.width}, h=${lp?.height}, x=${lp?.x}, y=${lp?.y} | stack=$stack",
+                        )
+                    }
+                }
+            }))
+            WeLogger.i(TAG, "Hooked WindowManagerImpl#addView for diagnostics")
+        }.onFailure { e ->
+            WeLogger.w(TAG, "Failed to hook WindowManagerImpl#addView", e)
+        }
+
+        // 1. 视图层直接隐藏新版竖向 ⋮ 胶囊（如实际为该类则立即生效）
         runCatching {
             val viewClass = cl.loadClass(CLASS_NEW_FLOAT_BALL_VIEW)
             val setVisMethod = viewClass.getDeclaredMethod("setVisibility", Int::class.javaPrimitiveType)
@@ -62,7 +102,7 @@ object RestoreOldFloatBall : SwitchFeature() {
             WeLogger.w(TAG, "Failed to hook $CLASS_NEW_FLOAT_BALL_VIEW", e)
         }
 
-        // 1. 彻底拦死 kw3.t#l()（物理阻止新版竖向 ⋮ 胶囊 attach 到 WindowManager）
+        // 2. 彻底拦死 kw3.t#l()
         runCatching {
             val tClass = cl.loadClass(CLASS_NEW_UI_MANAGER)
             val lMethod = tClass.getDeclaredMethod("l")
@@ -78,7 +118,7 @@ object RestoreOldFloatBall : SwitchFeature() {
             WeLogger.w(TAG, "Failed to hook $CLASS_NEW_UI_MANAGER#l", e)
         }
 
-        // 2. 兜底拦死 kw3.t#n(MultiTaskInfo, x16.a)（阻止更新/创建新版胶囊）
+        // 3. 兜底拦死 kw3.t#n(MultiTaskInfo, x16.a)
         runCatching {
             val tClass = cl.loadClass(CLASS_NEW_UI_MANAGER)
             val infoClass = cl.loadClass(CLASS_MULTITASK_INFO)
@@ -96,7 +136,7 @@ object RestoreOldFloatBall : SwitchFeature() {
             WeLogger.w(TAG, "Failed to hook $CLASS_NEW_UI_MANAGER#n", e)
         }
 
-        // 3. Hook u2#hk() -> false（阻止飞星动画、新版迁移提示）
+        // 4. Hook u2#hk() -> false
         runCatching {
             val u2Class = cl.loadClass(CLASS_MULTITASK_SERVICE)
             val hkMethod = u2Class.getDeclaredMethod("hk")
@@ -110,7 +150,7 @@ object RestoreOldFloatBall : SwitchFeature() {
             WeLogger.w(TAG, "Failed to hook $CLASS_MULTITASK_SERVICE#hk", e)
         }
 
-        // 4. 强制放开 MultiTaskUIC#X7 的侧滑（确保首页左边缘右滑可拉出旧版毛玻璃卡片页）
+        // 5. 强制放开 MultiTaskUIC#X7 的侧滑
         runCatching {
             val uicClass = cl.loadClass(CLASS_MULTITASK_UIC)
             val dField = uicClass.getDeclaredField("d").apply { isAccessible = true }
@@ -128,7 +168,7 @@ object RestoreOldFloatBall : SwitchFeature() {
             WeLogger.w(TAG, "Failed to hook MultiTaskUIC#X7", e)
         }
 
-        // 5. Hook vp1.b#a() -> false（阻止 vp1.d 构造时挂载新版迁移器 vp1.c）
+        // 6. Hook vp1.b#a() -> false
         runCatching {
             val vp1bClass = cl.loadClass(CLASS_VP1_B)
             val aMethod = vp1bClass.getDeclaredMethod("a")
@@ -142,7 +182,7 @@ object RestoreOldFloatBall : SwitchFeature() {
             WeLogger.w(TAG, "Failed to hook $CLASS_VP1_B#a", e)
         }
 
-        // 6. Hook y0#run() -> 跳过星标/kk() 判断，直接调用 s3.e(true) 触发旧版浮窗入口
+        // 7. Hook y0#run() -> 跳过星标/kk() 判断，直接调用 s3.e(true)
         runCatching {
             val y0Class = cl.loadClass(CLASS_APPBRAND_MENU_Y0)
             val dField = y0Class.getDeclaredField("d").apply { isAccessible = true }
