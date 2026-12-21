@@ -6,6 +6,7 @@ import dev.ujhhgtg.wekit.features.core.SwitchFeature
 import dev.ujhhgtg.wekit.utils.HookCallback
 import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.HostInfo
+import dev.ujhhgtg.wekit.utils.TargetProcess
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.hookDirectly
 
@@ -15,6 +16,12 @@ object RestoreOldFloatBall : SwitchFeature() {
     override val categoryIds = listOf(FeatureCategoryIds.CONTACTS_GROUPS)
     override val descriptionRes = R.string.feature_restore_old_float_ball_description
     override val defaultEnabled: Boolean = false
+
+    // 同时在主进程和小程序子进程加载
+    override val targetProcesses: Set<TargetProcess> = setOf(
+        TargetProcess.MAIN,
+        TargetProcess.APPBRAND,
+    )
 
     private const val TAG = "RestoreOldFloatBall"
 
