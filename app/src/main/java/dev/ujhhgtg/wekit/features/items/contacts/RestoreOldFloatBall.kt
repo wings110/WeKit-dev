@@ -22,7 +22,7 @@ object RestoreOldFloatBall : SwitchFeature() {
     private const val CLASS_PLUGIN_MULTI_TASK_SERVICE = "com.tencent.mm.plugin.multitask.u2"
 
     override fun onEnable() {
-        val cl = HostInfo.appClassLoader
+        val cl = HostInfo.application.classLoader
 
         // 1. Hook com.tencent.mm.plugin.multitask.l2 的三个核心开关方法 -> false
         runCatching {
