@@ -1,5 +1,6 @@
 package dev.ujhhgtg.wekit.features.items.contacts
 
+import android.os.Looper
 import android.view.View
 import android.widget.ImageView
 import dev.ujhhgtg.wekit.R
@@ -9,8 +10,12 @@ import dev.ujhhgtg.wekit.utils.HookCallback
 import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.HostInfo
 import dev.ujhhgtg.wekit.utils.TargetProcess
+import dev.ujhhgtg.wekit.utils.TargetProcesses
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.hookDirectly
+import java.lang.ref.WeakReference
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 
 object RestoreOldFloatBall : SwitchFeature() {
     override val technicalId = "恢复旧版浮窗样式"
@@ -32,84 +37,36 @@ object RestoreOldFloatBall : SwitchFeature() {
     private const val CLASS_MULTITASK_UIC = "com.tencent.mm.plugin.multitask.ui.uic.MultiTaskUIC"
     private const val CLASS_VP1_B = "vp1.b"
 
+    // 复用单例回调，零额外对象分配
+    private val returnFalseCallback = object : HookCallback() {
+        override fun beforeHookedMethod(param: HookParam) {
+            param.result = false
+        }
+    }
+
+    // 懒缓存高频反射对象
+    @Volatile private var cachedSetCanSlide: Method? = null
+    @Volatile private var cachedGetScreenMethod: Method? = null
+    @Volatile private var cachedTaskListField: Field? = null
+
+    // 替代 View.setTag，规避 IllegalArgumentException 并零开销判重
+    private var lastBoundViewRef: WeakReference<ImageView>? = null
+    private var lastBoundUicRef: WeakReference<Any>? = null
+
     override fun onEnable() {
         val cl = HostInfo.application.classLoader
 
-        // 1. 核心：Hook gy1.s（MicroMsg.FloatBallSwitchUtil）的 a()/b()/c() -> false
-        //    彻底关闭新版浮窗样式与 multiFloatBallMode
-        runCatching {
-            val sClass = cl.loadClass(CLASS_FLOAT_BALL_SWITCH_UTIL)
-            listOf("a", "b", "c").forEach { methodName ->
-                val method = sClass.getDeclaredMethod(methodName)
-                registerUnhook(method.hookDirectly(object : HookCallback() {
-                    override fun beforeHookedMethod(param: HookParam) {
-                        param.result = false
-                    }
-                }))
-                WeLogger.i(TAG, "Hooked $CLASS_FLOAT_BALL_SWITCH_UTIL#$methodName -> false")
-            }
-        }.onFailure { e ->
-            WeLogger.w(TAG, "Failed to hook $CLASS_FLOAT_BALL_SWITCH_UTIL", e)
-        }
+        // 1. 主进程与小程序子进程均需要的开关 Hook
+        hookReturnFalse(cl, CLASS_FLOAT_BALL_SWITCH_UTIL, "a", "b", "c")
+        hookReturnFalse(cl, CLASS_MULTITASK_L2, "kk")
+        hookReturnFalse(cl, CLASS_MULTITASK_SERVICE, "hk")
 
-        // 2. 关键：Hook l2#kk() -> false（真正的星标/浮窗模式总开关）
-        //    让小程序 ··· 菜单恢复「浮窗」并原生走 y0#run() 的旧版 s3.e(true) 分支
-        runCatching {
-            val l2Class = cl.loadClass(CLASS_MULTITASK_L2)
-            val kkMethod = l2Class.getDeclaredMethod("kk")
-            registerUnhook(kkMethod.hookDirectly(object : HookCallback() {
-                override fun beforeHookedMethod(param: HookParam) {
-                    param.result = false
-                }
-            }))
-            WeLogger.i(TAG, "Hooked $CLASS_MULTITASK_L2#kk -> false")
-        }.onFailure { e ->
-            WeLogger.w(TAG, "Failed to hook $CLASS_MULTITASK_L2#kk", e)
-        }
+        // 2. 以下仅微信主进程存在，跳过小程序子进程以减少启动开销
+        if (!TargetProcesses.isInMain) return
 
-        // 3. Hook u2#ak() -> false（转发到 l2.kk()，双保险）
-        runCatching {
-            val u2Class = cl.loadClass(CLASS_MULTITASK_SERVICE)
-            val akMethod = u2Class.getDeclaredMethod("ak")
-            registerUnhook(akMethod.hookDirectly(object : HookCallback() {
-                override fun beforeHookedMethod(param: HookParam) {
-                    param.result = false
-                }
-            }))
-            WeLogger.i(TAG, "Hooked $CLASS_MULTITASK_SERVICE#ak -> false")
-        }.onFailure { e ->
-            WeLogger.w(TAG, "Failed to hook $CLASS_MULTITASK_SERVICE#ak", e)
-        }
+        hookReturnFalse(cl, CLASS_VP1_B, "a")
 
-        // 4. Hook u2#hk() -> false（阻止飞星动画与新版迁移提示）
-        runCatching {
-            val u2Class = cl.loadClass(CLASS_MULTITASK_SERVICE)
-            val hkMethod = u2Class.getDeclaredMethod("hk")
-            registerUnhook(hkMethod.hookDirectly(object : HookCallback() {
-                override fun beforeHookedMethod(param: HookParam) {
-                    param.result = false
-                }
-            }))
-            WeLogger.i(TAG, "Hooked $CLASS_MULTITASK_SERVICE#hk -> false")
-        }.onFailure { e ->
-            WeLogger.w(TAG, "Failed to hook $CLASS_MULTITASK_SERVICE#hk", e)
-        }
-
-        // 5. Hook vp1.b#a() -> false（阻止挂载新版迁移器 vp1.c）
-        runCatching {
-            val vp1bClass = cl.loadClass(CLASS_VP1_B)
-            val aMethod = vp1bClass.getDeclaredMethod("a")
-            registerUnhook(aMethod.hookDirectly(object : HookCallback() {
-                override fun beforeHookedMethod(param: HookParam) {
-                    param.result = false
-                }
-            }))
-            WeLogger.i(TAG, "Hooked $CLASS_VP1_B#a -> false")
-        }.onFailure { e ->
-            WeLogger.w(TAG, "Failed to hook $CLASS_VP1_B#a", e)
-        }
-
-        // 6. 放开 MultiTaskUIC#X7 侧滑，并根据是否有浮窗卡片同步首页左上角「··」入口显示
+        // 3. 放开 MultiTaskUIC#X7 侧滑，同步首页左上角「··」入口显示及点击打开面板事件
         runCatching {
             val uicClass = cl.loadClass(CLASS_MULTITASK_UIC)
             val dField = uicClass.getDeclaredField("d").apply { isAccessible = true }
@@ -117,26 +74,31 @@ object RestoreOldFloatBall : SwitchFeature() {
             val hField = uicClass.getDeclaredField("h").apply { isAccessible = true }
             val a8Method = uicClass.getDeclaredMethod("a8")
             val c8Method = uicClass.getDeclaredMethod("c8")
+            val o8Method = uicClass.getDeclaredMethod(
+                "o8",
+                Boolean::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+            )
             val x7Method = uicClass.getDeclaredMethod("X7", Boolean::class.javaPrimitiveType)
             val onResumeMethod = uicClass.getDeclaredMethod("onResume")
 
-            val hasCardsFallback: (Any) -> Boolean = { uic ->
+            val hasCards: (Any) -> Boolean = { uic ->
                 val byA8 = runCatching { a8Method.invoke(uic) as? Boolean }.getOrNull() == true
                 if (byA8) {
                     true
                 } else {
                     val fallback = runCatching {
                         val iVar = gField.get(uic) ?: return@runCatching false
-                        val aMethod = iVar.javaClass.getMethod(
+                        val getScreen = cachedGetScreenMethod ?: iVar.javaClass.getMethod(
                             "a",
                             Int::class.javaPrimitiveType,
                             String::class.java,
-                        )
-                        val v1Var = aMethod.invoke(iVar, 0, "MultiTaskForMinusScreen")
+                        ).also { cachedGetScreenMethod = it }
+                        val v1Var = getScreen.invoke(iVar, 0, "MultiTaskForMinusScreen")
                             ?: return@runCatching false
-                        val listField = v1Var.javaClass.getDeclaredField("g").apply {
+                        val listField = cachedTaskListField ?: v1Var.javaClass.getDeclaredField("g").apply {
                             isAccessible = true
-                        }
+                        }.also { cachedTaskListField = it }
                         val list = listField.get(v1Var) as? Collection<*>
                         list != null && list.isNotEmpty()
                     }
@@ -144,24 +106,43 @@ object RestoreOldFloatBall : SwitchFeature() {
                 }
             }
 
-            val syncEntryDots: (Any, String) -> Unit = { uic, source ->
+            val syncEntryDots: (Any) -> Unit = { uic ->
                 runCatching {
-                    val dotsView = hField.get(uic) as? ImageView
-                    val hasMultiTask = hasCardsFallback(uic)
-                    val inPanel = runCatching { c8Method.invoke(uic) as? Boolean }.getOrNull() == true
-                    WeLogger.d(
-                        TAG,
-                        "syncEntryDots($source): dotsView=${dotsView != null}, hasMultiTask=$hasMultiTask, inPanel=$inPanel",
-                    )
-                    if (dotsView != null) {
-                        dotsView.post {
-                            if (hasMultiTask && !inPanel) {
-                                dotsView.visibility = View.VISIBLE
-                                dotsView.alpha = 1.0f
-                            } else {
-                                dotsView.alpha = 0.0f
+                    val dotsView = hField.get(uic) as? ImageView ?: return@runCatching
+                    val shouldShow = hasCards(uic) &&
+                        (runCatching { c8Method.invoke(uic) as? Boolean }.getOrNull() != true)
+
+                    val applyUi = {
+                        if (shouldShow) {
+                            if (dotsView.visibility != View.VISIBLE) dotsView.visibility = View.VISIBLE
+                            if (dotsView.alpha != 1.0f) dotsView.alpha = 1.0f
+                            if (!dotsView.isClickable) dotsView.isClickable = true
+
+                            if (lastBoundViewRef?.get() !== dotsView || lastBoundUicRef?.get() !== uic) {
+                                lastBoundViewRef = WeakReference(dotsView)
+                                lastBoundUicRef = WeakReference(uic)
+                                val uicRef = WeakReference(uic)
+                                dotsView.setOnClickListener {
+                                    uicRef.get()?.let { target ->
+                                        runCatching { o8Method.invoke(target, true, 1) }
+                                    }
+                                }
+                            }
+                        } else {
+                            if (dotsView.alpha != 0.0f) dotsView.alpha = 0.0f
+                            if (dotsView.isClickable) {
+                                dotsView.isClickable = false
+                                dotsView.setOnClickListener(null)
+                                lastBoundViewRef = null
+                                lastBoundUicRef = null
                             }
                         }
+                    }
+
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        applyUi()
+                    } else {
+                        dotsView.post(applyUi)
                     }
                 }
             }
@@ -170,26 +151,42 @@ object RestoreOldFloatBall : SwitchFeature() {
                 override fun afterHookedMethod(param: HookParam) {
                     val uic = param.thisObject ?: return
                     val eVar = dField.get(uic) ?: return
-                    eVar.javaClass.getMethod("setCanSlide", Boolean::class.javaPrimitiveType)
-                        .invoke(eVar, true)
-                    syncEntryDots(uic, "X7")
+                    val setCanSlide = cachedSetCanSlide ?: eVar.javaClass.getMethod(
+                        "setCanSlide",
+                        Boolean::class.javaPrimitiveType,
+                    ).also { cachedSetCanSlide = it }
+                    setCanSlide.invoke(eVar, true)
+                    syncEntryDots(uic)
                 }
             }))
 
             registerUnhook(onResumeMethod.hookDirectly(object : HookCallback() {
                 override fun afterHookedMethod(param: HookParam) {
-                    val uic = param.thisObject ?: return
-                    syncEntryDots(uic, "onResume")
+                    param.thisObject?.let(syncEntryDots)
                 }
             }))
 
-            WeLogger.i(TAG, "Hooked MultiTaskUIC#X7 & onResume -> force slide + sync entry dots")
+            WeLogger.i(TAG, "Hooked MultiTaskUIC#X7 & onResume (main process)")
         }.onFailure { e ->
             WeLogger.w(TAG, "Failed to hook MultiTaskUIC", e)
         }
     }
 
+    private fun hookReturnFalse(cl: ClassLoader, className: String, vararg methodNames: String) {
+        runCatching {
+            val clazz = cl.loadClass(className)
+            for (name in methodNames) {
+                registerUnhook(clazz.getDeclaredMethod(name).hookDirectly(returnFalseCallback))
+            }
+            WeLogger.i(TAG, "Hooked $className#${methodNames.joinToString("/")} -> false")
+        }.onFailure { e ->
+            WeLogger.w(TAG, "Failed to hook $className", e)
+        }
+    }
+
     override fun onDisable() {
+        lastBoundViewRef = null
+        lastBoundUicRef = null
         WeLogger.i(TAG, "Disabled RestoreOldFloatBall (restart WeChat to take effect)")
     }
 }
