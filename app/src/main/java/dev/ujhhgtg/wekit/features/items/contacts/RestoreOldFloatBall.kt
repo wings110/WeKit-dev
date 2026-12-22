@@ -44,10 +44,10 @@ object RestoreOldFloatBall : SwitchFeature() {
         }
     }
 
-    // 懒缓存高频反射对象
-    @Volatile private var cachedSetCanSlide: Method? = null
-    @Volatile private var cachedGetScreenMethod: Method? = null
-    @Volatile private var cachedTaskListField: Field? = null
+    // 懒缓存高频反射对象（仅主线程读写，无需 @Volatile）
+    private var cachedSetCanSlide: Method? = null
+    private var cachedGetScreenMethod: Method? = null
+    private var cachedTaskListField: Field? = null
 
     // 替代 View.setTag，规避 IllegalArgumentException 并零开销判重
     private var lastBoundViewRef: WeakReference<ImageView>? = null
@@ -72,7 +72,6 @@ object RestoreOldFloatBall : SwitchFeature() {
             val dField = uicClass.getDeclaredField("d").apply { isAccessible = true }
             val gField = uicClass.getDeclaredField("g").apply { isAccessible = true }
             val hField = uicClass.getDeclaredField("h").apply { isAccessible = true }
-            val a8Method = uicClass.getDeclaredMethod("a8")
             val c8Method = uicClass.getDeclaredMethod("c8")
             val o8Method = uicClass.getDeclaredMethod(
                 "o8",
@@ -83,27 +82,21 @@ object RestoreOldFloatBall : SwitchFeature() {
             val onResumeMethod = uicClass.getDeclaredMethod("onResume")
 
             val hasCards: (Any) -> Boolean = { uic ->
-                val byA8 = runCatching { a8Method.invoke(uic) as? Boolean }.getOrNull() == true
-                if (byA8) {
-                    true
-                } else {
-                    val fallback = runCatching {
-                        val iVar = gField.get(uic) ?: return@runCatching false
-                        val getScreen = cachedGetScreenMethod ?: iVar.javaClass.getMethod(
-                            "a",
-                            Int::class.javaPrimitiveType,
-                            String::class.java,
-                        ).also { cachedGetScreenMethod = it }
-                        val v1Var = getScreen.invoke(iVar, 0, "MultiTaskForMinusScreen")
-                            ?: return@runCatching false
-                        val listField = cachedTaskListField ?: v1Var.javaClass.getDeclaredField("g").apply {
-                            isAccessible = true
-                        }.also { cachedTaskListField = it }
-                        val list = listField.get(v1Var) as? Collection<*>
-                        list != null && list.isNotEmpty()
-                    }
-                    fallback.getOrDefault(false)
-                }
+                runCatching {
+                    val iVar = gField.get(uic) ?: return@runCatching false
+                    val getScreen = cachedGetScreenMethod ?: iVar.javaClass.getMethod(
+                        "a",
+                        Int::class.javaPrimitiveType,
+                        String::class.java,
+                    ).also { cachedGetScreenMethod = it }
+                    val v1Var = getScreen.invoke(iVar, 0, "MultiTaskForMinusScreen")
+                        ?: return@runCatching false
+                    val listField = cachedTaskListField ?: v1Var.javaClass.getDeclaredField("g").apply {
+                        isAccessible = true
+                    }.also { cachedTaskListField = it }
+                    val list = listField.get(v1Var) as? Collection<*>
+                    list != null && list.isNotEmpty()
+                }.getOrDefault(false)
             }
 
             val syncEntryDots: (Any) -> Unit = { uic ->
@@ -116,12 +109,11 @@ object RestoreOldFloatBall : SwitchFeature() {
                         if (shouldShow) {
                             if (dotsView.visibility != View.VISIBLE) dotsView.visibility = View.VISIBLE
                             if (dotsView.alpha != 1.0f) dotsView.alpha = 1.0f
-                            if (!dotsView.isClickable) dotsView.isClickable = true
 
                             if (lastBoundViewRef?.get() !== dotsView || lastBoundUicRef?.get() !== uic) {
                                 lastBoundViewRef = WeakReference(dotsView)
-                                lastBoundUicRef = WeakReference(uic)
                                 val uicRef = WeakReference(uic)
+                                lastBoundUicRef = uicRef
                                 dotsView.setOnClickListener {
                                     uicRef.get()?.let { target ->
                                         runCatching { o8Method.invoke(target, true, 1) }
