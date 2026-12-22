@@ -143,18 +143,34 @@ object RestoreOldFloatBall : SwitchFeature() {
                 override fun afterHookedMethod(param: HookParam) {
                     val uic = param.thisObject ?: return
                     val eVar = dField.get(uic) ?: return
+
+                    val origCanSlide = param.args.firstOrNull() as? Boolean ?: false
+                    val hasCardsNow = hasCards(uic)
+                    val isC8True = runCatching { c8Method.invoke(uic) as? Boolean }.getOrNull() == true
+                    val allowSlide = origCanSlide && hasCardsNow
+
+                    WeLogger.d(
+                        TAG,
+                        "X7 origCanSlide=$origCanSlide hasCards=$hasCardsNow c8=$isC8True -> allowSlide=$allowSlide",
+                    )
+
                     val setCanSlide = cachedSetCanSlide ?: eVar.javaClass.getMethod(
                         "setCanSlide",
                         Boolean::class.javaPrimitiveType,
                     ).also { cachedSetCanSlide = it }
-                    setCanSlide.invoke(eVar, true)
+                    setCanSlide.invoke(eVar, allowSlide)
+
                     syncEntryDots(uic)
                 }
             }))
 
             registerUnhook(onResumeMethod.hookDirectly(object : HookCallback() {
                 override fun afterHookedMethod(param: HookParam) {
-                    param.thisObject?.let(syncEntryDots)
+                    val uic = param.thisObject ?: return
+                    val hasCardsNow = hasCards(uic)
+                    val isC8True = runCatching { c8Method.invoke(uic) as? Boolean }.getOrNull() == true
+                    WeLogger.d(TAG, "onResume hasCards=$hasCardsNow c8=$isC8True")
+                    syncEntryDots(uic)
                 }
             }))
 
