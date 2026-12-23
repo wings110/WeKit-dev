@@ -10,7 +10,6 @@ import dev.ujhhgtg.wekit.constants.Preferences
 import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
 import dev.ujhhgtg.wekit.dexkit.dsl.dexClass
 import dev.ujhhgtg.wekit.features.api.core.WeMessageApi
-import dev.ujhhgtg.wekit.features.api.net.WePacketHelper
 import dev.ujhhgtg.wekit.features.api.net.WePacketManager
 import dev.ujhhgtg.wekit.features.core.ApiFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
@@ -30,6 +29,8 @@ object WePacketDispatcher : ApiFeature(), IResolveDex {
     override val descriptionRes = R.string.feature_we_packet_dispatcher_description
 
     private const val TAG = "WePacketDispatcher"
+    private const val DEDUP_WINDOW_MS = 500L
+    private const val MAX_RECENT_REQUESTS = 10
 
     private val classOnGYNetEnd by dexClass {
         searchPackages("com.tencent.mm.network")
@@ -135,6 +136,61 @@ object WePacketDispatcher : ApiFeature(), IResolveDex {
         method.invoke(respV0, bytes)
     }
 
+    private fun evictExpiredOrOldest(currentTime: Long) {
+        recentRequests.entries.removeIf { currentTime - it.value >= DEDUP_WINDOW_MS }
+        while (recentRequests.size > MAX_RECENT_REQUESTS) {
+            val oldest = recentRequests.entries.minByOrNull { it.value } ?: break
+            recentRequests.remove(oldest.key, oldest.value)
+        }
+    }
+
+    private fun tryTamperRequest(v0Var: Any, uri: String, cgiId: Int) {
+        val reqWrapper = invokeNoArgCached(getReqObjMethodCache, v0Var, "getReqObj") ?: return
+        val reqPbObj = getCachedField(fieldACache, noFieldAClasses, reqWrapper, "a") ?: return
+        val reqBytes = try {
+            invokeToByteArray(reqPbObj)
+        } catch (e: InvocationTargetException) {
+            // Some WeChat protobufs carry nullable nested fields; if serialization
+            // blows up here, skip tamper and let the original request continue.
+            if (e.cause is NullPointerException) {
+                if (Preferences.verboseLog) {
+                    WeLogger.w(
+                        TAG,
+                        "skip request tamper because toByteArray failed: ${reqPbObj.javaClass.name}",
+                        e.cause ?: e
+                    )
+                }
+                null
+            } else {
+                throw e
+            }
+        } ?: return
+
+        // 构造唯一标识符（用长度+哈希避免高频大数组 contentToString 分配）
+        val key =
+            "$cgiId|$uri|${reqWrapper.javaClass.name}|${reqPbObj.javaClass.name}|${reqBytes.size}:${reqBytes.contentHashCode()}"
+
+        val currentTime = System.currentTimeMillis()
+        val lastTime = recentRequests[key]
+        if (lastTime != null && currentTime - lastTime < DEDUP_WINDOW_MS) {
+            // 仅跳过重复的请求篡改逻辑，不影响后续响应代理挂载
+            if (Preferences.verboseLog) {
+                WeLogger.d(TAG, "request tamper skipped (duplicate): $uri")
+            }
+            return
+        }
+
+        recentRequests[key] = currentTime
+        if (recentRequests.size > MAX_RECENT_REQUESTS) {
+            evictExpiredOrOldest(currentTime)
+        }
+
+        WePacketManager.handleRequestTamper(uri, cgiId, reqBytes)?.let { tampered ->
+            invokeParseFrom(reqPbObj, tampered)
+            WeLogger.i(TAG, "tampered request: $uri")
+        }
+    }
+
     override fun onEnable() {
         Handler(Looper.getMainLooper()).postDelayed(3000) {
             try {
@@ -146,61 +202,13 @@ object WePacketDispatcher : ApiFeature(), IResolveDex {
                     val v0Var = args[1] ?: return@hookBefore
                     val originalCallback = args[2] ?: return@hookBefore
 
-                    // 有时 getUri 返回 null
+                    // 有时 getUri / getType 返回 null 或异常类型
                     val uri = invokeNoArgCached(getUriMethodCache, v0Var, "getUri") as? String ?: "null"
-                    val cgiId = invokeNoArgCached(getTypeMethodCache, v0Var, "getType") as Int
+                    val cgiId = invokeNoArgCached(getTypeMethodCache, v0Var, "getType") as? Int
+                        ?: return@hookBefore
 
                     try {
-                        val reqWrapper = invokeNoArgCached(getReqObjMethodCache, v0Var, "getReqObj")!!
-                        val reqPbObj = getCachedField(fieldACache, noFieldAClasses, reqWrapper, "a")
-                            ?: return@hookBefore
-                        val reqBytes = try {
-                            invokeToByteArray(reqPbObj)
-                        } catch (e: InvocationTargetException) {
-                            // Some WeChat protobufs carry nullable nested fields; if serialization
-                            // blows up here, skip tamper and let the original request continue.
-                            if (e.cause is NullPointerException) {
-                                if (Preferences.verboseLog) {
-                                    WeLogger.w(
-                                        TAG,
-                                        "skip request tamper because toByteArray failed: ${reqPbObj.javaClass.name}",
-                                        e.cause ?: e
-                                    )
-                                }
-                                null
-                            } else {
-                                throw e
-                            }
-                        } ?: return@hookBefore
-
-                        // 构造唯一标识符（用长度+哈希避免高频大数组 contentToString 分配）
-                        val key =
-                            "$cgiId|$uri|${reqWrapper.javaClass.name}|${reqPbObj.javaClass.name}|${reqBytes.size}:${reqBytes.contentHashCode()}"
-
-                        // 检查是否在缓存中且时间间隔小于500毫秒
-                        val currentTime = System.currentTimeMillis()
-                        val lastTime = recentRequests[key]
-                        if (lastTime != null && currentTime - lastTime < 500) {
-                            // 直接返回，不执行任何请求处理
-                            WeLogger.d(TAG, "request skipped (duplicate): $uri")
-                            return@hookBefore
-                        }
-
-                        // 更新缓存
-                        recentRequests[key] = currentTime
-                        // 限制缓存大小为10条
-                        if (recentRequests.size > 10) {
-                            // 移除最旧的条目
-                            val oldestEntry = recentRequests.entries.firstOrNull()
-                            oldestEntry?.let {
-                                recentRequests.remove(it.key)
-                            }
-                        }
-
-                        WePacketManager.handleRequestTamper(uri, cgiId, reqBytes)?.let { tampered ->
-                            invokeParseFrom(reqPbObj, tampered)
-                            WeLogger.i(TAG, "tampered request: $uri")
-                        }
+                        tryTamperRequest(v0Var, uri, cgiId)
                     } catch (_: NoSuchElementException) {
                         // ignored; toByteArray might not exist since a might be Integer
                     } catch (e: Exception) {
@@ -212,14 +220,14 @@ object WePacketDispatcher : ApiFeature(), IResolveDex {
                     args[2] = Proxy.newProxyInstance(
                         ClassLoaders.HOST,
                         arrayOf(callbackInterface)
-                    ) { _, method, args ->
+                    ) { _, method, proxyArgs ->
                         when (method.name) {
                             "hashCode" -> return@newProxyInstance originalCallback.hashCode()
                             "toString" -> return@newProxyInstance originalCallback.toString()
-                            "equals" -> return@newProxyInstance originalCallback == args?.get(0)
+                            "equals" -> return@newProxyInstance originalCallback == proxyArgs?.get(0)
                             "onGYNetEnd" -> {
                                 runCatching {
-                                    val respV0 = args!![4] ?: v0Var
+                                    val respV0 = proxyArgs?.getOrNull(4) ?: v0Var
 
                                     // 处理 Kinda 框架的 WXPCommReqResp
                                     if (respV0 is WXPCommReqResp) {
@@ -273,7 +281,7 @@ object WePacketDispatcher : ApiFeature(), IResolveDex {
 
                         return@newProxyInstance method.invoke(
                             originalCallback,
-                            *(args ?: emptyArray())
+                            *(proxyArgs ?: emptyArray())
                         )
                     }
                 }
