@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.ImageView
+import android.widget.ProgressBar
 import android.widget.RelativeLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -102,11 +103,15 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
     private val dimmedContentViews =
         Collections.synchronizedMap(WeakHashMap<View, View>())
     private val badges = Collections.synchronizedMap(WeakHashMap<View, RecallBadge>())
-    private val mainContainerMethodCache = ConcurrentHashMap<Class<*>, Method>()
 
     // Scenes currently recalling a self-sent message, keyed by the NetSceneRevokeMsg instance, so
     // the scene-end hook can tell which message row the host is about to destroy.
     private val pendingRecallMsgs = Collections.synchronizedMap(WeakHashMap<Any, MessageInfo>())
+
+    // 缓存反射方法与 View 类型判定，避免滑动列表时高频反射与字符串分配
+    private val NO_METHOD = Any()
+    private val mainContainerMethodCache = ConcurrentHashMap<Class<*>, Any>()
+    private val contentClassCache = ConcurrentHashMap<Class<*>, Boolean>()
 
     // Unique to NetSceneRevokeMsg's notice converter across the supported host range; anchors the
     // scene class without hard-coding its obfuscated name.
@@ -132,9 +137,12 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         val view: View,
         val isSelfSender: Boolean,
         var anchor: View,
-        val layoutListener: View.OnLayoutChangeListener, // 使用 OnLayoutChangeListener
+        var visualAnchor: View,
+        val gapPx: Float,
+        val preDrawListener: ViewTreeObserver.OnPreDrawListener,
         val rowLocation: IntArray = IntArray(2),
         val anchorLocation: IntArray = IntArray(2),
+        val tempLocation: IntArray = IntArray(2),
     )
 
     private fun encodeKey(talker: String, serverId: Long) = "$talker$RECORD_SEPARATOR$serverId"
@@ -305,24 +313,27 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         removeRecallBadge(view)
     }
 
-    // Every classic chat holder in the supported host range inherits getMainContainerView(), and
-    // most holders override it with the semantic bubble/card container. Some Mvvm holders leave
-    // the inherited clickArea null and attach their ItemDataTag to the dynamically-created content
-    // view instead, so fall back to the first visible tagged view across the whole row. Searching
-    // the whole row avoids depending on message-specific LinearLayout ordering while visibility
-    // excludes hidden send-status views that can carry the same tag.
     private fun findMessageContent(view: View): View? {
-        val holder = view.tag!!
-        val method = mainContainerMethodCache.computeIfAbsent(holder.javaClass) { clazz ->
-            clazz.reflekt()
-                .firstMethod {
-                    name = "getMainContainerView"
-                    parameterCount = 0
-                    superclass()
-                }
-                .self.apply { isAccessible = true }
+        val holder = view.tag
+        val mainContainer = holder?.let {
+            val clazz = it.javaClass
+            val cached = mainContainerMethodCache.getOrPut(clazz) {
+                runCatching {
+                    clazz.reflekt()
+                        .firstMethodOrNull {
+                            name = "getMainContainerView"
+                            parameterCount = 0
+                            superclass()
+                        }
+                        ?.self?.apply { isAccessible = true }
+                }.getOrNull() ?: NO_METHOD
+            }
+            if (cached is Method) {
+                runCatching { cached.invoke(it) as? View }.getOrNull()
+            } else {
+                null
+            }
         }
-        val mainContainer = method.invoke(holder) as? View
         return mainContainer ?: view.findViewWhich {
             it.isVisible && isTaggedBubbleView(it)
         }
@@ -330,6 +341,32 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
 
     private fun isTaggedBubbleView(view: View): Boolean =
         view.tag?.javaClass?.name?.startsWith("com.tencent.mm.ui.chatting.viewitems") == true
+
+    private fun isContentViewClass(clazz: Class<*>): Boolean =
+        contentClassCache.getOrPut(clazz) {
+            val name = clazz.simpleName
+            name.contains("Text", ignoreCase = true) ||
+                name.contains("Image", ignoreCase = true) ||
+                name.contains("Button", ignoreCase = true)
+        }
+
+    // 向上查找真正带有气泡/卡片背景的视觉容器：
+    // 解决接收的聊天记录/小程序卡片 anchor 仅指向顶部标题导致 Y 轴偏上的问题；
+    // 引用消息的外层容器无背景，不会误包含底部的引用框。
+    private fun resolveVisualAnchor(row: View, anchor: View): View {
+        val rowWidth = row.width
+        if (rowWidth == 0) return anchor
+        var visualAnchor = anchor
+        var parent = anchor.parent
+        val maxBubbleWidth = (rowWidth * 0.95f).toInt()
+        while (parent is View && parent !== row) {
+            if (parent.width in 1 until maxBubbleWidth && parent.background != null) {
+                visualAnchor = parent
+            }
+            parent = parent.parent
+        }
+        return visualAnchor
+    }
 
     private fun attachRecallBadge(row: View, isSelfSender: Boolean, anchor: View) {
         if (badges.containsKey(row)) return
@@ -367,144 +404,139 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         } else {
             RelativeLayout.LayoutParams(size, size)
         }
+
+        // 在挂载时一次性解除裁剪限制，避免每帧重复设置
+        rowGroup.clipChildren = false
+        rowGroup.clipToPadding = false
+        (rowGroup.parent as? ViewGroup)?.clipChildren = false
         rowGroup.addView(badgeView, params)
 
-        // 修复：将 OnPreDrawListener 替换为 OnLayoutChangeListener 避免主线程帧阻塞
-        val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        val gapPx = BADGE_GAP_DP.dpToPx(context).toFloat()
+        val preDrawListener = ViewTreeObserver.OnPreDrawListener {
             badges[row]?.let { positionRecallBadge(row, it) }
+            true
         }
-        badges[row] = RecallBadge(badgeView, isSelfSender, anchor, layoutListener)
-        row.addOnLayoutChangeListener(layoutListener)
-        
-        // 确保首次附加时进行一次定位计算
-        row.post { badges[row]?.let { positionRecallBadge(row, it) } }
+        badges[row] = RecallBadge(
+            view = badgeView,
+            isSelfSender = isSelfSender,
+            anchor = anchor,
+            visualAnchor = resolveVisualAnchor(row, anchor),
+            gapPx = gapPx,
+            preDrawListener = preDrawListener,
+        )
+        row.viewTreeObserver.addOnPreDrawListener(preDrawListener)
     }
 
     private fun removeRecallBadge(row: View) {
         val badge = badges.remove(row) ?: return
-        row.removeOnLayoutChangeListener(badge.layoutListener) // 对应修改为 layoutListener
+        row.viewTreeObserver.removeOnPreDrawListener(badge.preDrawListener)
         (row as? ViewGroup)?.removeView(badge.view)
     }
 
-    // The badge sits fully outside the bubble, bottom-aligned with it, clamped inside the row:
-    // on the bubble's right for received messages, mirrored to the bubble's left for self-sent
-    // ones (bubble and avatar are right-aligned there). Reconciled before every draw from the
-    // anchor's absolute position — never from cached field offsets, because other features move
-    // the content column within the row (avatar/name show-hide) without touching the anchor's
-    // own coordinates. The per-frame cost is two matrix walks over preallocated arrays plus a
-    // couple of float compares; the write only happens on an actual change, and the DFS
-    // re-anchor only runs when the current anchor view went away.
     private fun positionRecallBadge(row: View, badge: RecallBadge) {
-        if (!row.isAttachedToWindow || row.width == 0) return
+        val rowWidth = row.width
+        if (!row.isAttachedToWindow || rowWidth == 0) return
+
         var anchor = badge.anchor
+        var visualAnchor = badge.visualAnchor
         if (!anchor.isAttachedToWindow || anchor.width == 0) {
             anchor = findMessageContent(row) ?: return
             badge.anchor = anchor
+            visualAnchor = resolveVisualAnchor(row, anchor)
+            badge.visualAnchor = visualAnchor
+        } else if (visualAnchor === anchor) {
+            // attach 时若 row 尚未完成布局（width == 0），在首次绘制前补算一次 visualAnchor
+            val resolved = resolveVisualAnchor(row, anchor)
+            if (resolved !== visualAnchor) {
+                visualAnchor = resolved
+                badge.visualAnchor = resolved
+            }
         }
+
         val badgeView = badge.view
         val badgeWidth = badgeView.measuredWidth
         val badgeHeight = badgeView.measuredHeight
         if (badgeWidth == 0 || badgeHeight == 0) return
 
-        row.getLocationOnScreen(badge.rowLocation)
-        anchor.getLocationOnScreen(badge.anchorLocation)
-        val anchorLeft = badge.anchorLocation[0] - badge.rowLocation[0]
-        val anchorRight = anchorLeft + anchor.width
-        val anchorTop = badge.anchorLocation[1] - badge.rowLocation[1]
-        val anchorBottom = anchorTop + anchor.height
+        val rowLoc = badge.rowLocation
+        val anchorLoc = badge.anchorLocation
+        val tempLoc = badge.tempLocation
+        row.getLocationOnScreen(rowLoc)
+        visualAnchor.getLocationOnScreen(anchorLoc)
 
-        // 1. 垂直居中目标 Y 坐标
-        val anchorCenterY = anchorTop + anchor.height / 2f
-        val targetY = (anchorCenterY - badgeHeight / 2f).coerceIn(0f, (row.height - badgeHeight).toFloat())
+        val anchorLeft = anchorLoc[0] - rowLoc[0]
+        val anchorRight = anchorLeft + visualAnchor.width
+        val anchorTop = anchorLoc[1] - rowLoc[1]
+
+        // 1. 基于完整视觉气泡计算垂直居中目标 Y 坐标
+        val targetY = (anchorTop + visualAnchor.height * 0.5f - badgeHeight * 0.5f)
+            .coerceIn(0f, (row.height - badgeHeight).toFloat())
+        val badgeBottom = targetY + badgeHeight
 
         var effectiveLeft = anchorLeft
         var effectiveRight = anchorRight
+        val maxContainerWidth = (rowWidth * 0.95f).toInt()
+        val maxSideOffset = badgeWidth * 2
 
-        // 2. 递归寻找实际有视觉意义的组件，动态扩展边界（复用坐标数组避免 DFS 重复分配）
-        val childLocation = IntArray(2)
+        // 2. 递归寻找实际有视觉意义的组件，动态扩展边界（全程零对象分配）
         fun traverse(v: View) {
             if (v === badgeView || !v.isVisible || v.width == 0 || v.alpha == 0f) return
-            
-            // 过滤掉宽度几乎占满整行的底层结构容器
-            if (v.width >= row.width * 0.95f) {
+
+            if (v.width >= maxContainerWidth) {
                 if (v is ViewGroup) {
                     for (i in 0 until v.childCount) traverse(v.getChildAt(i))
                 }
                 return
             }
 
-            val className = v.javaClass.simpleName
-            
-            // 核心修复：只认“真”控件！
-            // 条件1：是文字、图片、进度条等实体内容节点
-            val isContent = v is android.widget.ImageView || 
-                            v is android.widget.TextView || 
-                            v is android.widget.ProgressBar ||
-                            className.contains("Text", ignoreCase = true) ||
-                            className.contains("Image", ignoreCase = true) ||
-                            className.contains("Button", ignoreCase = true)
-            // 条件2：带有背景（例如包裹小程序、聊天记录的白色卡片 ViewGroup）
-            val hasBackground = v.background != null
+            val isVisualNode = v.background != null ||
+                v is ImageView ||
+                v is TextView ||
+                v is ProgressBar ||
+                isContentViewClass(v.javaClass)
 
-            // 完美过滤掉微信用于占位、挤压排版的透明隐形 View 或 Space
-            if (isContent || hasBackground) {
-                v.getLocationOnScreen(childLocation)
-                val vLeft = childLocation[0] - badge.rowLocation[0]
-                val vRight = vLeft + v.width
-                val vTop = childLocation[1] - badge.rowLocation[1]
+            if (isVisualNode && v !== visualAnchor) {
+                v.getLocationOnScreen(tempLoc)
+                val vTop = tempLoc[1] - rowLoc[1]
                 val vBottom = vTop + v.height
-                
-                val badgeTop = targetY
-                val badgeBottom = targetY + badgeHeight
-                val intersectsVertically = (vTop < badgeBottom) && (vBottom > badgeTop)
-                
-                if (intersectsVertically && v !== anchor) {
+
+                if (vTop < badgeBottom && vBottom > targetY) {
+                    val vLeft = tempLoc[0] - rowLoc[0]
+                    val vRight = vLeft + v.width
                     if (badge.isSelfSender) {
-                        // 寻找最左侧边界 (排除离得太远的无关控件)
-                        if (vRight >= anchorLeft - badgeWidth * 2) {
-                            effectiveLeft = minOf(effectiveLeft, vLeft)
+                        if (vRight >= anchorLeft - maxSideOffset && vLeft < effectiveLeft) {
+                            effectiveLeft = vLeft
                         }
                     } else {
-                        // 寻找最右侧边界
-                        if (vLeft <= anchorRight + badgeWidth * 2) {
-                            effectiveRight = maxOf(effectiveRight, vRight)
+                        if (vLeft <= anchorRight + maxSideOffset && vRight > effectiveRight) {
+                            effectiveRight = vRight
                         }
                     }
                 }
             }
 
-            // 继续向下递归
             if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
                     traverse(v.getChildAt(i))
                 }
             }
         }
-        
+
         traverse(row)
 
-        val gap = BADGE_GAP_DP.dpToPx(row.context).toFloat()
-        
-        // 解除父容器的裁剪限制，允许徽标在边缘溢出而不被截断
-        (row as? ViewGroup)?.apply {
-            clipChildren = false
-            clipToPadding = false
-            (parent as? ViewGroup)?.clipChildren = false
-        }
-        
         val targetX = if (badge.isSelfSender) {
-            effectiveLeft - gap - badgeWidth
+            effectiveLeft - badge.gapPx - badgeWidth
         } else {
-            effectiveRight + gap
+            effectiveRight + badge.gapPx
         }
-            
+
         if (badgeView.translationX != targetX || badgeView.translationY != targetY) {
             badgeView.translationX = targetX
             badgeView.translationY = targetY
         }
     }
 
-  // Same icon style as SwipeMessageOperations' swipe action icons: a tinted vector glyph on a
+    // Same icon style as SwipeMessageOperations' swipe action icons: a tinted vector glyph on a
     // circular backdrop, in red to mark the message as deleted.
     @SuppressLint("AppCompatCustomView")
     private class RecallBadgeIconView(
