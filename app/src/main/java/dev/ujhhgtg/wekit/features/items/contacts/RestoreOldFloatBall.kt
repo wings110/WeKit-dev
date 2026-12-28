@@ -4,8 +4,8 @@ import android.os.Looper
 import android.view.View
 import android.widget.ImageView
 import dev.ujhhgtg.wekit.R
-import dev.ujhhgtg.wekit.dexkit.DexMethodDelegate
-import dev.ujhhgtg.wekit.dexkit.IResolveDex
+import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
+import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.core.SwitchFeature
 import dev.ujhhgtg.wekit.utils.HookCallback
@@ -14,7 +14,6 @@ import dev.ujhhgtg.wekit.utils.TargetProcess
 import dev.ujhhgtg.wekit.utils.TargetProcesses
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.hookDirectly
-import org.luckypray.dexkit.DexKitBridge
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -34,15 +33,83 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     private const val TAG = "RestoreOldFloatBall"
     private const val CLASS_MULTITASK_UIC = "com.tencent.mm.plugin.multitask.ui.uic.MultiTaskUIC"
 
-    // DexKit 动态解析的 8 个方法
-    private val methodFloatBallNewStyle by DexMethodDelegate("methodFloatBallNewStyle")
-    private val methodMultiFloatBallMode by DexMethodDelegate("methodMultiFloatBallMode")
-    private val methodMultiFloatBallModeNonMain by DexMethodDelegate("methodMultiFloatBallModeNonMain")
-    private val methodMultiTaskStarMigration by DexMethodDelegate("methodMultiTaskStarMigration")
-    private val methodMultiTaskServiceHk by DexMethodDelegate("methodMultiTaskServiceHk")
-    private val methodMultiTaskUicShowPanel by DexMethodDelegate("methodMultiTaskUicShowPanel")
-    private val methodMultiTaskUicEnableSlide by DexMethodDelegate("methodMultiTaskUicEnableSlide")
-    private val methodMultiTaskUicIsInPanel by DexMethodDelegate("methodMultiTaskUicIsInPanel")
+    // 1. FloatBallSwitchUtil (gy1.s)
+    private val methodFloatBallNewStyle by dexMethod {
+        matcher {
+            usingStrings("MicroMsg.FloatBallSwitchUtil", "key_float_ball_new_style")
+            paramCount(0)
+            returnType(Boolean::class.javaPrimitiveType!!)
+        }
+    }
+
+    private val methodMultiFloatBallMode by dexMethod {
+        matcher {
+            usingStrings("MicroMsg.FloatBallSwitchUtil", "key_multi_float_ball_mode_enable")
+            paramCount(0)
+            returnType(Boolean::class.javaPrimitiveType!!)
+        }
+    }
+
+    private val methodMultiFloatBallModeNonMain by dexMethod {
+        matcher {
+            usingStrings("MicroMsg.FloatBallSwitchUtil", "multiFloatBallModeForNoneMainProcess: ")
+            paramCount(0)
+            returnType(Boolean::class.javaPrimitiveType!!)
+        }
+    }
+
+    // 2. PluginMultiTask (l2.kk)
+    private val methodMultiTaskStarMigration by dexMethod {
+        matcher {
+            declaredClass {
+                usingStrings("MicroMsg.MultiTask.PluginMultiTask", "multitask_star_migration_enable")
+            }
+            paramCount(0)
+            returnType(Boolean::class.javaPrimitiveType!!)
+            addInvoke { name = "getBoolean" }
+        }
+    }
+
+    // 3. PluginMultiTaskService (u2.hk)
+    private val methodMultiTaskServiceHk by dexMethod {
+        matcher {
+            declaredClass {
+                usingStrings("MicroMsg.MultiTask.PluginMultiTaskService")
+            }
+            paramCount(0)
+            returnType(Boolean::class.javaPrimitiveType!!)
+            addInvoke { name = "getBoolean" }
+        }
+    }
+
+    // 4. MultiTaskUIC 内部 3 个混淆方法（类名本身不混淆）
+    private val methodMultiTaskUicShowPanel by dexMethod {
+        matcher {
+            declaredClass = CLASS_MULTITASK_UIC
+            usingStrings("showPanel, smoothScroll:")
+            paramCount(2)
+            returnType(Boolean::class.javaPrimitiveType!!)
+        }
+    }
+
+    private val methodMultiTaskUicEnableSlide by dexMethod {
+        matcher {
+            declaredClass = CLASS_MULTITASK_UIC
+            usingStrings("enableSlide: ")
+            paramCount(1)
+            paramTypes("boolean")
+            returnType(Void.TYPE)
+        }
+    }
+
+    private val methodMultiTaskUicIsInPanel by dexMethod {
+        matcher {
+            declaredClass = CLASS_MULTITASK_UIC
+            paramCount(0)
+            returnType(Boolean::class.javaPrimitiveType!!)
+            addInvoke { name = "getCurItem" }
+        }
+    }
 
     private val returnFalseCallback = object : HookCallback() {
         override fun beforeHookedMethod(param: HookParam) {
@@ -59,82 +126,6 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
 
     private var lastBoundViewRef: WeakReference<ImageView>? = null
     private var lastBoundUicRef: WeakReference<Any>? = null
-
-    override fun resolveDex(dexKit: DexKitBridge) {
-        // 1. FloatBallSwitchUtil (gy1.s)
-        methodFloatBallNewStyle.find(dexKit) {
-            matcher {
-                usingStrings("MicroMsg.FloatBallSwitchUtil", "key_float_ball_new_style")
-                paramCount = 0
-                returnType = "boolean"
-            }
-        }
-        methodMultiFloatBallMode.find(dexKit) {
-            matcher {
-                usingStrings("MicroMsg.FloatBallSwitchUtil", "key_multi_float_ball_mode_enable")
-                paramCount = 0
-                returnType = "boolean"
-            }
-        }
-        methodMultiFloatBallModeNonMain.find(dexKit) {
-            matcher {
-                usingStrings("MicroMsg.FloatBallSwitchUtil", "multiFloatBallModeForNoneMainProcess: ")
-                paramCount = 0
-                returnType = "boolean"
-            }
-        }
-
-        // 2. PluginMultiTask (l2.kk)
-        methodMultiTaskStarMigration.find(dexKit) {
-            matcher {
-                declaredClass {
-                    usingStrings("MicroMsg.MultiTask.PluginMultiTask", "multitask_star_migration_enable")
-                }
-                paramCount = 0
-                returnType = "boolean"
-                addInvoke { name = "getBoolean" }
-            }
-        }
-
-        // 3. PluginMultiTaskService (u2.hk)
-        methodMultiTaskServiceHk.find(dexKit) {
-            matcher {
-                declaredClass {
-                    usingStrings("MicroMsg.MultiTask.PluginMultiTaskService")
-                }
-                paramCount = 0
-                returnType = "boolean"
-                addInvoke { name = "getBoolean" }
-            }
-        }
-
-        // 4. MultiTaskUIC 内部 3 个混淆方法（类名本身不混淆）
-        methodMultiTaskUicShowPanel.find(dexKit) {
-            matcher {
-                declaredClass = CLASS_MULTITASK_UIC
-                usingStrings("showPanel, smoothScroll:")
-                paramCount = 2
-                returnType = "boolean"
-            }
-        }
-        methodMultiTaskUicEnableSlide.find(dexKit) {
-            matcher {
-                declaredClass = CLASS_MULTITASK_UIC
-                usingStrings("enableSlide: ")
-                paramCount = 1
-                paramTypes("boolean")
-                returnType = "void"
-            }
-        }
-        methodMultiTaskUicIsInPanel.find(dexKit) {
-            matcher {
-                declaredClass = CLASS_MULTITASK_UIC
-                paramCount = 0
-                returnType = "boolean"
-                addInvoke { name = "getCurItem" }
-            }
-        }
-    }
 
     override fun onEnable() {
         // 1. 主进程与小程序子进程均需要的开关 Hook

@@ -6,12 +6,11 @@ import android.view.ViewGroup
 import android.widget.CompoundButton
 import dev.ujhhgtg.reflekt.utils.toClass
 import dev.ujhhgtg.wekit.R
-import dev.ujhhgtg.wekit.dexkit.DexMethodDelegate
-import dev.ujhhgtg.wekit.dexkit.IResolveDex
+import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
+import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.core.SwitchFeature
 import dev.ujhhgtg.wekit.utils.WeLogger
-import org.luckypray.dexkit.DexKitBridge
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 
@@ -24,7 +23,20 @@ object AutoEnableSendOriginalMedia : SwitchFeature(), IResolveDex {
     override val categoryIds = listOf(FeatureCategoryIds.CHAT)
     override val descriptionRes = R.string.feature_auto_enable_send_original_media_description
 
-    private val methodInitSendBar by DexMethodDelegate("methodInitSendBar")
+    private val methodInitSendBar by dexMethod {
+        matcher {
+            paramCount(2)
+            returnType(Void.TYPE)
+            addInvoke {
+                declaredClass = "com.tencent.mm.plugin.picker.chrome.LocalMediaPickerSendBarView"
+                name = "setCenterContent"
+            }
+            addInvoke {
+                declaredClass = "com.tencent.mm.plugin.picker.chrome.LocalMediaPickerSendBarView"
+                name = "setRightClickListener"
+            }
+        }
+    }
 
     @Volatile
     private var cachedSendBarProviderField: Field? = null
@@ -35,22 +47,8 @@ object AutoEnableSendOriginalMedia : SwitchFeature(), IResolveDex {
     @Volatile
     private var cachedIsCheckedMethod: Method? = null
 
-    override fun resolveDex(dexKit: DexKitBridge) {
-        methodInitSendBar.find(dexKit) {
-            matcher {
-                paramCount = 2
-                returnType = "void"
-                addInvoke {
-                    declaredClass = "com.tencent.mm.plugin.picker.chrome.LocalMediaPickerSendBarView"
-                    name = "setCenterContent"
-                }
-                addInvoke {
-                    declaredClass = "com.tencent.mm.plugin.picker.chrome.LocalMediaPickerSendBarView"
-                    name = "setRightClickListener"
-                }
-            }
-        }
-    }
+    @Volatile
+    private var cachedCheckBoxId: Int = View.NO_ID
 
     override fun onEnable() {
         // 1. 适配截屏快捷发送 / 旧版预览页 (ImagePreviewUI)
@@ -74,7 +72,10 @@ object AutoEnableSendOriginalMedia : SwitchFeature(), IResolveDex {
             method.hookAfter {
                 val instance = thisObject ?: return@hookAfter
                 val fn0Field = cachedSendBarProviderField ?: targetClass.declaredFields
-                    .firstOrNull { it.type.name.startsWith("kotlin.jvm.functions.Function0") || it.type.methods.any { m -> m.name == "invoke" && m.parameterCount == 0 } }
+                    .firstOrNull {
+                        it.type.name.startsWith("kotlin.jvm.functions.Function0") ||
+                            it.type.methods.any { m -> m.name == "invoke" && m.parameterCount == 0 }
+                    }
                     ?.apply { isAccessible = true }
                     ?.also { cachedSendBarProviderField = it }
                     ?: return@hookAfter
@@ -86,7 +87,12 @@ object AutoEnableSendOriginalMedia : SwitchFeature(), IResolveDex {
 
                 sendBarView.post {
                     try {
-                        val checkBox = findWeCheckBox(sendBarView) ?: return@post
+                        val checkBox = (if (cachedCheckBoxId != View.NO_ID) {
+                            sendBarView.findViewById(cachedCheckBoxId)
+                        } else null) ?: findWeCheckBox(sendBarView)?.also {
+                            if (it.id != View.NO_ID) cachedCheckBoxId = it.id
+                        } ?: return@post
+
                         val isChecked = if (checkBox is CompoundButton) {
                             checkBox.isChecked
                         } else {

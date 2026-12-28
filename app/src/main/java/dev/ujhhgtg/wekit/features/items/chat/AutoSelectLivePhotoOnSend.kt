@@ -3,12 +3,11 @@ package dev.ujhhgtg.wekit.features.items.chat
 import android.view.View
 import android.widget.FrameLayout
 import dev.ujhhgtg.wekit.R
-import dev.ujhhgtg.wekit.dexkit.DexMethodDelegate
-import dev.ujhhgtg.wekit.dexkit.IResolveDex
+import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
+import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.core.SwitchFeature
 import dev.ujhhgtg.wekit.utils.WeLogger
-import org.luckypray.dexkit.DexKitBridge
 import java.lang.reflect.Field
 import java.util.WeakHashMap
 
@@ -21,27 +20,23 @@ object AutoSelectLivePhotoOnSend : SwitchFeature(), IResolveDex {
     override val categoryIds = listOf(FeatureCategoryIds.CHAT)
     override val descriptionRes = R.string.feature_auto_select_live_photo_description
 
-    private val methodRefreshLivePhotoBtn by DexMethodDelegate("methodRefreshLivePhotoBtn")
+    private val methodRefreshLivePhotoBtn by dexMethod {
+        matcher {
+            declaredClass {
+                usingStrings("MicroMsg.LocalMediaPreviewLivePhoto")
+            }
+            paramCount(0)
+            returnType(Void.TYPE)
+            addInvoke { name = "setSelected" }
+            addInvoke { name = "setContentDescription" }
+        }
+    }
 
     /** 主线程访问，无需加锁；记录每个实例最近已自动勾选过的 mediaId */
     private val lastClickedMediaId = WeakHashMap<Any, String>()
 
     private var cachedBtnField: Field? = null
     private var cachedMediaIdField: Field? = null
-
-    override fun resolveDex(dexKit: DexKitBridge) {
-        methodRefreshLivePhotoBtn.find(dexKit) {
-            matcher {
-                declaredClass {
-                    usingStrings("MicroMsg.LocalMediaPreviewLivePhoto")
-                }
-                paramCount = 0
-                returnType = "void"
-                addInvoke { name = "setSelected" }
-                addInvoke { name = "setContentDescription" }
-            }
-        }
-    }
 
     override fun onEnable() {
         runCatching {
