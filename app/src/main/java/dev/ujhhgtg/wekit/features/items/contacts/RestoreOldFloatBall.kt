@@ -4,20 +4,22 @@ import android.os.Looper
 import android.view.View
 import android.widget.ImageView
 import dev.ujhhgtg.wekit.R
+import dev.ujhhgtg.wekit.dexkit.DexMethodDelegate
+import dev.ujhhgtg.wekit.dexkit.IResolveDex
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.core.SwitchFeature
 import dev.ujhhgtg.wekit.utils.HookCallback
 import dev.ujhhgtg.wekit.utils.HookParam
-import dev.ujhhgtg.wekit.utils.HostInfo
 import dev.ujhhgtg.wekit.utils.TargetProcess
 import dev.ujhhgtg.wekit.utils.TargetProcesses
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.hookDirectly
+import org.luckypray.dexkit.DexKitBridge
 import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 
-object RestoreOldFloatBall : SwitchFeature() {
+object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     override val technicalId = "恢复旧版浮窗样式"
     override val nameRes = R.string.feature_restore_old_float_ball_name
     override val categoryIds = listOf(FeatureCategoryIds.CONTACTS_GROUPS)
@@ -30,21 +32,24 @@ object RestoreOldFloatBall : SwitchFeature() {
     )
 
     private const val TAG = "RestoreOldFloatBall"
-
-    private const val CLASS_FLOAT_BALL_SWITCH_UTIL = "gy1.s"
-    private const val CLASS_MULTITASK_L2 = "com.tencent.mm.plugin.multitask.l2"
-    private const val CLASS_MULTITASK_SERVICE = "com.tencent.mm.plugin.multitask.u2"
     private const val CLASS_MULTITASK_UIC = "com.tencent.mm.plugin.multitask.ui.uic.MultiTaskUIC"
-    private const val CLASS_VP1_B = "vp1.b"
 
-    // 复用单例回调，零额外对象分配
+    // DexKit 动态解析的 8 个方法
+    private val methodFloatBallNewStyle by DexMethodDelegate("methodFloatBallNewStyle")
+    private val methodMultiFloatBallMode by DexMethodDelegate("methodMultiFloatBallMode")
+    private val methodMultiFloatBallModeNonMain by DexMethodDelegate("methodMultiFloatBallModeNonMain")
+    private val methodMultiTaskStarMigration by DexMethodDelegate("methodMultiTaskStarMigration")
+    private val methodMultiTaskServiceHk by DexMethodDelegate("methodMultiTaskServiceHk")
+    private val methodMultiTaskUicShowPanel by DexMethodDelegate("methodMultiTaskUicShowPanel")
+    private val methodMultiTaskUicEnableSlide by DexMethodDelegate("methodMultiTaskUicEnableSlide")
+    private val methodMultiTaskUicIsInPanel by DexMethodDelegate("methodMultiTaskUicIsInPanel")
+
     private val returnFalseCallback = object : HookCallback() {
         override fun beforeHookedMethod(param: HookParam) {
             param.result = java.lang.Boolean.FALSE
         }
     }
 
-    // 懒缓存高频反射对象（仅主线程读写，无需 @Volatile）
     private var cachedGetCanSlide: Method? = null
     private var cachedSetCanSlide: Method? = null
     private var cachedGetScreenMethod: Method? = null
@@ -52,39 +57,114 @@ object RestoreOldFloatBall : SwitchFeature() {
     private var cachedIsHeaderOpenMethod: Method? = null
     private var cachedIsVasForegroundMethod: Method? = null
 
-    // 替代 View.setTag，规避 IllegalArgumentException 并零开销判重
     private var lastBoundViewRef: WeakReference<ImageView>? = null
     private var lastBoundUicRef: WeakReference<Any>? = null
 
+    override fun resolveDex(dexKit: DexKitBridge) {
+        // 1. FloatBallSwitchUtil (gy1.s)
+        methodFloatBallNewStyle.find(dexKit) {
+            matcher {
+                usingStrings("MicroMsg.FloatBallSwitchUtil", "key_float_ball_new_style")
+                paramCount = 0
+                returnType = "boolean"
+            }
+        }
+        methodMultiFloatBallMode.find(dexKit) {
+            matcher {
+                usingStrings("MicroMsg.FloatBallSwitchUtil", "key_multi_float_ball_mode_enable")
+                paramCount = 0
+                returnType = "boolean"
+            }
+        }
+        methodMultiFloatBallModeNonMain.find(dexKit) {
+            matcher {
+                usingStrings("MicroMsg.FloatBallSwitchUtil", "multiFloatBallModeForNoneMainProcess: ")
+                paramCount = 0
+                returnType = "boolean"
+            }
+        }
+
+        // 2. PluginMultiTask (l2.kk)
+        methodMultiTaskStarMigration.find(dexKit) {
+            matcher {
+                declaredClass {
+                    usingStrings("MicroMsg.MultiTask.PluginMultiTask", "multitask_star_migration_enable")
+                }
+                paramCount = 0
+                returnType = "boolean"
+                addInvoke { name = "getBoolean" }
+            }
+        }
+
+        // 3. PluginMultiTaskService (u2.hk)
+        methodMultiTaskServiceHk.find(dexKit) {
+            matcher {
+                declaredClass {
+                    usingStrings("MicroMsg.MultiTask.PluginMultiTaskService")
+                }
+                paramCount = 0
+                returnType = "boolean"
+                addInvoke { name = "getBoolean" }
+            }
+        }
+
+        // 4. MultiTaskUIC 内部 3 个混淆方法（类名本身不混淆）
+        methodMultiTaskUicShowPanel.find(dexKit) {
+            matcher {
+                declaredClass = CLASS_MULTITASK_UIC
+                usingStrings("showPanel, smoothScroll:")
+                paramCount = 2
+                returnType = "boolean"
+            }
+        }
+        methodMultiTaskUicEnableSlide.find(dexKit) {
+            matcher {
+                declaredClass = CLASS_MULTITASK_UIC
+                usingStrings("enableSlide: ")
+                paramCount = 1
+                paramTypes("boolean")
+                returnType = "void"
+            }
+        }
+        methodMultiTaskUicIsInPanel.find(dexKit) {
+            matcher {
+                declaredClass = CLASS_MULTITASK_UIC
+                paramCount = 0
+                returnType = "boolean"
+                addInvoke { name = "getCurItem" }
+            }
+        }
+    }
+
     override fun onEnable() {
-        val cl = HostInfo.application.classLoader
-
         // 1. 主进程与小程序子进程均需要的开关 Hook
-        hookReturnFalse(cl, CLASS_FLOAT_BALL_SWITCH_UTIL, "a", "b", "c")
-        hookReturnFalse(cl, CLASS_MULTITASK_L2, "kk")
-        hookReturnFalse(cl, CLASS_MULTITASK_SERVICE, "hk")
+        runCatching {
+            registerUnhook(methodFloatBallNewStyle.method.hookDirectly(returnFalseCallback))
+            registerUnhook(methodMultiFloatBallMode.method.hookDirectly(returnFalseCallback))
+            registerUnhook(methodMultiFloatBallModeNonMain.method.hookDirectly(returnFalseCallback))
+            registerUnhook(methodMultiTaskStarMigration.method.hookDirectly(returnFalseCallback))
+            registerUnhook(methodMultiTaskServiceHk.method.hookDirectly(returnFalseCallback))
+            WeLogger.i(TAG, "Hooked float ball switch methods -> false")
+        }.onFailure {
+            WeLogger.w(TAG, "Failed to hook float ball switch methods", it)
+        }
 
-        // 2. 以下仅微信主进程存在，跳过小程序子进程以减少启动开销
+        // 2. 以下仅微信主进程存在
         if (!TargetProcesses.isInMain) return
 
-        hookReturnFalse(cl, CLASS_VP1_B, "a")
-
-        // 3. 复用 MultiTaskUIC 原生状态判断控制侧滑，同步首页左上角「··」入口显示及点击打开面板事件
         try {
-            val uicClass = cl.loadClass(CLASS_MULTITASK_UIC)
+            val showPanelMethod = methodMultiTaskUicShowPanel.method
+            val enableSlideMethod = methodMultiTaskUicEnableSlide.method
+            val isInPanelMethod = methodMultiTaskUicIsInPanel.method
+            val uicClass = showPanelMethod.declaringClass
+
+            // MultiTaskUIC 的字段名稳定（d/g/h/p/q/y），按原字段名读取
             val dField = uicClass.getDeclaredField("d").apply { isAccessible = true }
             val gField = uicClass.getDeclaredField("g").apply { isAccessible = true }
             val hField = uicClass.getDeclaredField("h").apply { isAccessible = true }
             val pField = uicClass.getDeclaredField("p").apply { isAccessible = true }
             val qField = uicClass.getDeclaredField("q").apply { isAccessible = true }
             val yField = uicClass.getDeclaredField("y").apply { isAccessible = true }
-            val c8Method = uicClass.getDeclaredMethod("c8")
-            val o8Method = uicClass.getDeclaredMethod(
-                "o8",
-                Boolean::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-            )
-            val x7Method = uicClass.getDeclaredMethod("X7", Boolean::class.javaPrimitiveType)
             val onResumeMethod = uicClass.getDeclaredMethod("onResume")
 
             val hasCards: (Any) -> Boolean = { uic ->
@@ -131,7 +211,7 @@ object RestoreOldFloatBall : SwitchFeature() {
                                     dotsView.setOnClickListener {
                                         val target = uicRef.get() ?: return@setOnClickListener
                                         try {
-                                            o8Method.invoke(target, java.lang.Boolean.TRUE, 1)
+                                            showPanelMethod.invoke(target, java.lang.Boolean.TRUE, 1)
                                         } catch (_: Throwable) {
                                         }
                                     }
@@ -157,12 +237,12 @@ object RestoreOldFloatBall : SwitchFeature() {
                 }
             }
 
-            registerUnhook(x7Method.hookDirectly(object : HookCallback() {
+            registerUnhook(enableSlideMethod.hookDirectly(object : HookCallback() {
                 override fun afterHookedMethod(param: HookParam) {
                     val uic = param.thisObject ?: return
                     try {
                         val eVar = dField.get(uic) ?: return
-                        val inPanel = c8Method.invoke(uic) == java.lang.Boolean.TRUE
+                        val inPanel = isInPanelMethod.invoke(uic) == java.lang.Boolean.TRUE
                         val hasCardsNow = if (inPanel) false else hasCards(uic)
 
                         val allowSlide = if (inPanel) {
@@ -205,7 +285,7 @@ object RestoreOldFloatBall : SwitchFeature() {
                 override fun afterHookedMethod(param: HookParam) {
                     val uic = param.thisObject ?: return
                     try {
-                        val inPanel = c8Method.invoke(uic) == java.lang.Boolean.TRUE
+                        val inPanel = isInPanelMethod.invoke(uic) == java.lang.Boolean.TRUE
                         val hasCardsNow = if (inPanel) false else hasCards(uic)
                         syncEntryDots(uic, inPanel, hasCardsNow)
                     } catch (_: Throwable) {
@@ -213,21 +293,9 @@ object RestoreOldFloatBall : SwitchFeature() {
                 }
             }))
 
-            WeLogger.i(TAG, "Hooked MultiTaskUIC#X7 & onResume (main process)")
+            WeLogger.i(TAG, "Hooked MultiTaskUIC dynamically (main process)")
         } catch (e: Throwable) {
             WeLogger.w(TAG, "Failed to hook MultiTaskUIC", e)
-        }
-    }
-
-    private fun hookReturnFalse(cl: ClassLoader, className: String, vararg methodNames: String) {
-        try {
-            val clazz = cl.loadClass(className)
-            for (name in methodNames) {
-                registerUnhook(clazz.getDeclaredMethod(name).hookDirectly(returnFalseCallback))
-            }
-            WeLogger.i(TAG, "Hooked $className#${methodNames.joinToString("/")} -> false")
-        } catch (e: Throwable) {
-            WeLogger.w(TAG, "Failed to hook $className", e)
         }
     }
 
