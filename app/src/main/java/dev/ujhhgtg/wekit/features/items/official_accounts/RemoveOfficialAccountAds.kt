@@ -109,8 +109,9 @@ object RemoveOfficialAccountAds : SwitchFeature(), IWePacketInterceptor {
         var count = 0
         when (node) {
             is JSONObject -> {
-                val keys = node.keys().asSequence().toList()
-                for (key in keys) {
+                val it = node.keys()
+                while (it.hasNext()) {
+                    val key = it.next()
                     when (val v: Any? = node.opt(key)) {
                         is String -> {
                             val inner = v.asAdControlJsonOrNull()
@@ -122,7 +123,7 @@ object RemoveOfficialAccountAds : SwitchFeature(), IWePacketInterceptor {
 
                         is JSONObject -> {
                             if (isAdEntry(v)) {
-                                node.remove(key)
+                                it.remove()
                                 count++
                             } else {
                                 count += cleanNodeInSinglePass(v, usesItemSchema)
@@ -190,7 +191,11 @@ object RemoveOfficialAccountAds : SwitchFeature(), IWePacketInterceptor {
         val s = trim()
         if (s.length < 15 || !s.startsWith("{") || !s.endsWith("}")) return null
         if (AD_ARRAY_KEYS.none { it in s } && AD_NUM_KEY !in s && AD_CHECK_KEY !in s) return null
-        return runCatching { JSONObject(s) }.getOrNull()
+        return try {
+            JSONObject(s)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun neutralizeAdKeys(json: JSONObject): Boolean {
