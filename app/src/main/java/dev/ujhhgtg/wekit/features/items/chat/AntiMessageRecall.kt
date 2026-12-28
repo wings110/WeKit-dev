@@ -108,10 +108,12 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
     // the scene-end hook can tell which message row the host is about to destroy.
     private val pendingRecallMsgs = Collections.synchronizedMap(WeakHashMap<Any, MessageInfo>())
 
-    // 缓存反射方法与 View 类型判定，避免滑动列表时高频反射与字符串分配
+    // 缓存反射方法、View 类型与资源 ID 判定，避免滑动列表时高频反射、查资源表与字符串分配
     private val NO_METHOD = Any()
     private val mainContainerMethodCache = ConcurrentHashMap<Class<*>, Any>()
     private val contentClassCache = ConcurrentHashMap<Class<*>, Boolean>()
+    private val avatarClassCache = ConcurrentHashMap<Class<*>, Boolean>()
+    private val avatarIdCache = ConcurrentHashMap<Int, Boolean>()
 
     // Unique to NetSceneRevokeMsg's notice converter across the supported host range; anchors the
     // scene class without hard-coding its obfuscated name.
@@ -334,9 +336,42 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
                 null
             }
         }
-        return mainContainer ?: view.findViewWhich {
-            it.isVisible && isTaggedBubbleView(it)
+        if (mainContainer != null && !isAvatarView(mainContainer)) return mainContainer
+
+        // 兜底查找：跳过头像（From 布局里头像排在气泡前面，且同样带有 viewitems 的 tag）
+        return view.findViewWhich {
+            it.isVisible && isTaggedBubbleView(it) && !isAvatarView(it)
         }
+    }
+
+    private fun isAvatarView(view: View): Boolean {
+        val isAvatarClass = avatarClassCache.getOrPut(view.javaClass) {
+            view.javaClass.simpleName.contains("Avatar", ignoreCase = true)
+        }
+        if (isAvatarClass) return true
+
+        val parent = view.parent as? View
+        if (parent != null) {
+            val isParentAvatar = avatarClassCache.getOrPut(parent.javaClass) {
+                parent.javaClass.simpleName.contains("Avatar", ignoreCase = true)
+            }
+            if (isParentAvatar) return true
+        }
+
+        val desc = view.contentDescription
+        if (desc != null && (desc.contains("头像") || desc.contains("avatar", ignoreCase = true))) {
+            return true
+        }
+
+        val id = view.id
+        if (id != View.NO_ID) {
+            return avatarIdCache.getOrPut(id) {
+                runCatching { view.resources.getResourceEntryName(id) }
+                    .getOrNull()
+                    ?.contains("avatar", ignoreCase = true) == true
+            }
+        }
+        return false
     }
 
     private fun isTaggedBubbleView(view: View): Boolean =
