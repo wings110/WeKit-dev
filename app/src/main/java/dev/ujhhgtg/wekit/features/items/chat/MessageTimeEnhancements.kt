@@ -2,6 +2,7 @@ package dev.ujhhgtg.wekit.features.items.chat
 
 import android.annotation.SuppressLint
 import android.graphics.Color
+import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Gravity
@@ -32,11 +33,11 @@ import androidx.core.graphics.toColorInt
 import androidx.core.view.isVisible
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.wekit.R
-import dev.ujhhgtg.wekit.i18n.LocalWeKitLocalizedContext
 import dev.ujhhgtg.wekit.features.api.core.models.MessageInfo
 import dev.ujhhgtg.wekit.features.api.ui.WeChatMessageViewApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
+import dev.ujhhgtg.wekit.i18n.LocalWeKitLocalizedContext
 import dev.ujhhgtg.wekit.preferences.WePrefs.Companion.prefOption
 import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
 import dev.ujhhgtg.wekit.ui.content.Button
@@ -53,6 +54,9 @@ import dev.ujhhgtg.wekit.utils.android.isDarkMode
 import dev.ujhhgtg.wekit.utils.android.showToast
 import dev.ujhhgtg.wekit.utils.formatEpoch
 import java.lang.reflect.Field
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -77,6 +81,7 @@ object MessageTimeEnhancements : ClickableFeature(),
     override val descriptionRes = R.string.feature_message_time_enhancements_description
 
     override fun onEnable() {
+        refreshConfigCache()
         WeChatMessageViewApi.addListener(this)
     }
 
@@ -92,103 +97,221 @@ object MessageTimeEnhancements : ClickableFeature(),
     private var textColorLight by prefOption("msg_time_color_light", "gray")
     private var textColorDark by prefOption("msg_time_color_dark", "gray")
 
+    // 内存配置镜像：避免列表滑动时每条消息重复读取 MMKV
+    @Volatile private var cachedTimeFormat: String = "yyyy/MM/dd HH:mm:ss"
+    @Volatile private var cachedTextSizeSp: Int = 11
+    @Volatile private var cachedDisplayFormat: String = $$"$time | $type"
+    @Volatile private var cachedAlwaysCentered: Boolean = false
+    @Volatile private var cachedAlwaysVisible: Boolean = false
+    @Volatile private var cachedColorLightInt: Int = Color.GRAY
+    @Volatile private var cachedColorDarkInt: Int = Color.GRAY
+    @Volatile private var compiledTokens: List<FormatToken> = emptyList()
+    @Volatile private var configInitialized: Boolean = false
+
     private val timeTvFieldCache = ConcurrentHashMap<Class<*>, Field>()
     private val noTimeTvFieldClasses = ConcurrentHashMap.newKeySet<Class<*>>()
-    private val parsedColorCache = ConcurrentHashMap<String, Int>()
 
-    // 缓存与屏幕密度相关的像素尺寸，避免列表滑动时每条消息重复调用 applyDimension
+    // 缓存与屏幕密度、字体缩放相关的像素尺寸
     @Volatile private var cachedDensity = -1f
+    @Volatile private var cachedScaledDensity = -1f
+    @Volatile private var cachedTextSizeSpForPx = -1
     @Volatile private var cachedEdgeMarginPx = 0
     @Volatile private var cachedVerticalPaddingPx = 0
+    @Volatile private var cachedTextSizePx = 0f
 
-    private fun ensureDimens(metrics: DisplayMetrics) {
+    // 按天缓存本地时区的零点时间戳，消除 $relativeTime 每条消息的 java.time 对象分配
+    @Volatile private var cachedDayZoneId: ZoneId? = null
+    @Volatile private var cachedTodayStartMillis = 0L
+    @Volatile private var cachedYesterdayStartMillis = 0L
+    @Volatile private var cachedTomorrowStartMillis = 0L
+    @Volatile private var cachedTodayEpochDay = 0L
+
+    private sealed interface FormatToken {
+        class Literal(val text: String) : FormatToken
+        data object Time : FormatToken
+        data object RelativeTime : FormatToken
+        data object Type : FormatToken
+        data object MsgId : FormatToken
+        data object MsgSvrId : FormatToken
+        data object MentionedUsers : FormatToken
+    }
+
+    private val placeholderTokenMap = listOf(
+        $$"$mentionedUsers" to FormatToken.MentionedUsers,
+        $$"$relativeTime" to FormatToken.RelativeTime,
+        $$"$msgSvrId" to FormatToken.MsgSvrId,
+        $$"$msgId" to FormatToken.MsgId,
+        $$"$time" to FormatToken.Time,
+        $$"$type" to FormatToken.Type,
+    )
+
+    private fun refreshConfigCache() {
+        cachedTimeFormat = timeFormat
+        cachedTextSizeSp = textSize
+        val fmt = displayFormat
+        cachedDisplayFormat = fmt
+        compiledTokens = compileTemplate(fmt)
+        cachedAlwaysCentered = isAlwaysCentered
+        cachedAlwaysVisible = isAlwaysVisible
+        cachedColorLightInt = parseColorSafe(textColorLight)
+        cachedColorDarkInt = parseColorSafe(textColorDark)
+        configInitialized = true
+    }
+
+    private fun ensureConfigInitialized() {
+        if (!configInitialized) {
+            refreshConfigCache()
+        }
+    }
+
+    private fun parseColorSafe(raw: String): Int =
+        runCatching { raw.toColorInt() }.getOrElse { Color.GRAY }
+
+    private fun compileTemplate(template: String): List<FormatToken> {
+        if ('$' !in template) return listOf(FormatToken.Literal(template))
+        val tokens = ArrayList<FormatToken>(8)
+        var cursor = 0
+        val len = template.length
+        while (cursor < len) {
+            val dollarIdx = template.indexOf('$', cursor)
+            if (dollarIdx < 0) {
+                tokens.add(FormatToken.Literal(template.substring(cursor)))
+                break
+            }
+            if (dollarIdx > cursor) {
+                tokens.add(FormatToken.Literal(template.substring(cursor, dollarIdx)))
+            }
+            var matched: Pair<String, FormatToken>? = null
+            for (entry in placeholderTokenMap) {
+                if (template.startsWith(entry.first, dollarIdx)) {
+                    matched = entry
+                    break
+                }
+            }
+            if (matched != null) {
+                tokens.add(matched.second)
+                cursor = dollarIdx + matched.first.length
+            } else {
+                tokens.add(FormatToken.Literal("$"))
+                cursor = dollarIdx + 1
+            }
+        }
+        return tokens
+    }
+
+    @Suppress("DEPRECATION")
+    private fun ensureDimens(metrics: DisplayMetrics, textSizeSp: Int) {
         val d = metrics.density
         if (d != cachedDensity) {
             cachedEdgeMarginPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12f, metrics).toInt()
             cachedVerticalPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2f, metrics).toInt()
             cachedDensity = d
         }
+        val sd = metrics.scaledDensity
+        if (sd != cachedScaledDensity || textSizeSp != cachedTextSizeSpForPx) {
+            cachedTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, textSizeSp.toFloat(), metrics)
+            cachedScaledDensity = sd
+            cachedTextSizeSpForPx = textSizeSp
+        }
     }
 
-    private fun getFormattedText(msgInfo: MessageInfo): String {
-        var result = displayFormat
-        if ('$' !in result) return result
-
-        if (result.contains($$"$time")) {
-            val timeStr = formatEpoch(msgInfo.createTime, timeFormat)
-            result = result.replace($$"$time", timeStr)
+    private fun ensureDayBoundaries(now: Long) {
+        val zoneId = ZoneId.systemDefault()
+        if (now >= cachedTodayStartMillis && now < cachedTomorrowStartMillis && zoneId == cachedDayZoneId) {
+            return
         }
+        val today = LocalDate.now(zoneId)
+        cachedTodayEpochDay = today.toEpochDay()
+        cachedTodayStartMillis = today.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        cachedYesterdayStartMillis = today.minusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        cachedTomorrowStartMillis = today.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        cachedDayZoneId = zoneId
+    }
 
-        if (result.contains($$"$relativeTime")) {
-            val createTime = msgInfo.createTime
-            val zoneId = java.time.ZoneId.systemDefault()
-            val epochDay = java.time.LocalDate.now(zoneId).toEpochDay() -
-                    java.time.Instant.ofEpochMilli(createTime).atZone(zoneId).toLocalDate().toEpochDay()
-            val relTimeStr = when {
-                epochDay > 1 -> localizedChatQuantity(
-                    R.plurals.chat_message_time_days_ago,
-                    epochDay.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                    epochDay,
-                )
-                epochDay == 1L -> localizedChatString(R.string.chat_message_time_yesterday)
-                else -> {
-                    val diff = System.currentTimeMillis() - createTime
-                    when {
-                        diff <= 0 -> localizedChatString(R.string.chat_message_time_just_now)
-                        else -> {
-                            val mins = diff / 60000
-                            val hours = diff / 3600000
-                            when {
-                                mins < 1 -> localizedChatString(R.string.chat_message_time_just_now)
-                                hours < 1 -> localizedChatQuantity(
-                                    R.plurals.chat_message_time_minutes_ago,
-                                    mins.toInt(),
-                                    mins,
-                                )
-                                else -> {
-                                    val displayedHours = maxOf(hours, 1L)
-                                    localizedChatQuantity(
-                                        R.plurals.chat_message_time_hours_ago,
-                                        displayedHours.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                                        displayedHours,
-                                    )
-                                }
-                            }
+    private fun formatRelativeTime(createTime: Long): String {
+        val now = System.currentTimeMillis()
+        ensureDayBoundaries(now)
+
+        return when {
+            createTime >= cachedTodayStartMillis -> {
+                val diff = now - createTime
+                if (diff <= 0L) {
+                    localizedChatString(R.string.chat_message_time_just_now)
+                } else {
+                    val mins = diff / 60_000L
+                    if (mins < 1L) {
+                        localizedChatString(R.string.chat_message_time_just_now)
+                    } else {
+                        val hours = diff / 3_600_000L
+                        if (hours < 1L) {
+                            localizedChatQuantity(
+                                R.plurals.chat_message_time_minutes_ago,
+                                mins.toInt(),
+                                mins,
+                            )
+                        } else {
+                            val displayedHours = maxOf(hours, 1L)
+                            localizedChatQuantity(
+                                R.plurals.chat_message_time_hours_ago,
+                                displayedHours.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                                displayedHours,
+                            )
                         }
                     }
                 }
             }
-            result = result.replace($$"$relativeTime", relTimeStr)
-        }
-
-        if (result.contains($$"$type")) {
-            result = result.replace($$"$type", msgInfo.typeCode.toString())
-        }
-
-        if (result.contains($$"$msgId")) {
-            result = result.replace($$"$msgId", msgInfo.id.toString())
-        }
-
-        if (result.contains($$"$msgSvrId")) {
-            result = result.replace($$"$msgSvrId", msgInfo.serverId.toString())
-        }
-
-        if (result.contains($$"$mentionedUsers")) {
-            val atStr = when {
-                msgInfo.mentionedUsers.isEmpty() -> ""
-                msgInfo.isAnnounceAll -> localizedChatString(R.string.chat_message_time_group_announcement)
-                msgInfo.isNotifyAll -> localizedChatString(R.string.chat_message_time_everyone)
-                msgInfo.isAtMe -> localizedChatString(R.string.chat_message_time_me)
-                else -> localizedChatQuantity(
-                    R.plurals.chat_message_time_mentioned_people,
-                    msgInfo.mentionedUsers.size,
-                    msgInfo.mentionedUsers.size,
+            createTime >= cachedYesterdayStartMillis -> {
+                localizedChatString(R.string.chat_message_time_yesterday)
+            }
+            else -> {
+                val zoneId = cachedDayZoneId ?: ZoneId.systemDefault()
+                val msgEpochDay = Instant.ofEpochMilli(createTime).atZone(zoneId).toLocalDate().toEpochDay()
+                val epochDay = cachedTodayEpochDay - msgEpochDay
+                localizedChatQuantity(
+                    R.plurals.chat_message_time_days_ago,
+                    epochDay.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    epochDay,
                 )
             }
-            result = result.replace($$"$mentionedUsers", atStr)
+        }
+    }
+
+    private fun getFormattedText(msgInfo: MessageInfo): String {
+        val tokens = compiledTokens
+        if (tokens.isEmpty()) return ""
+        if (tokens.size == 1) {
+            val only = tokens[0]
+            if (only is FormatToken.Literal) return only.text
         }
 
-        return result
+        val sb = StringBuilder(48)
+        for (i in tokens.indices) {
+            when (val token = tokens[i]) {
+                is FormatToken.Literal -> sb.append(token.text)
+                FormatToken.Time -> sb.append(formatEpoch(msgInfo.createTime, cachedTimeFormat))
+                FormatToken.RelativeTime -> sb.append(formatRelativeTime(msgInfo.createTime))
+                FormatToken.Type -> sb.append(msgInfo.typeCode)
+                FormatToken.MsgId -> sb.append(msgInfo.id)
+                FormatToken.MsgSvrId -> sb.append(msgInfo.serverId)
+                FormatToken.MentionedUsers -> {
+                    val users = msgInfo.mentionedUsers
+                    if (users.isNotEmpty()) {
+                        val atStr = when {
+                            msgInfo.isAnnounceAll -> localizedChatString(R.string.chat_message_time_group_announcement)
+                            msgInfo.isNotifyAll -> localizedChatString(R.string.chat_message_time_everyone)
+                            msgInfo.isAtMe -> localizedChatString(R.string.chat_message_time_me)
+                            else -> localizedChatQuantity(
+                                R.plurals.chat_message_time_mentioned_people,
+                                users.size,
+                                users.size,
+                            )
+                        }
+                        sb.append(atStr)
+                    }
+                }
+            }
+        }
+        return sb.toString()
     }
 
     @SuppressLint("SetTextI18n")
@@ -200,7 +323,8 @@ object MessageTimeEnhancements : ClickableFeature(),
     ) {
         val enhancementActive = isActive
         if (!enhancementActive && !forceVisible) return
-        if (!forceVisible && !isAlwaysVisible && !time.isVisible) return
+        ensureConfigInitialized()
+        if (!forceVisible && !cachedAlwaysVisible && !time.isVisible) return
 
         val context = time.context
         val baseText = if (enhancementActive) {
@@ -215,28 +339,28 @@ object MessageTimeEnhancements : ClickableFeature(),
             localizedChatString(R.string.chat_read_receipts_count, it)
         }
         val finalText = renderReadReceiptText(baseText, localizedReadText, enhancementActive)
-        if (time.text?.toString() != finalText) {
+        if (!TextUtils.equals(time.text, finalText)) {
             time.text = finalText
         }
-        if ((forceVisible || isAlwaysVisible) && time.visibility != View.VISIBLE) {
+        if ((forceVisible || cachedAlwaysVisible) && time.visibility != View.VISIBLE) {
             time.visibility = View.VISIBLE
         }
 
         if (!enhancementActive) return
 
-        val rawColor = if (context.isDarkMode) textColorDark else textColorLight
-        val parsedColor = parsedColorCache.computeIfAbsent(rawColor) { runCatching { it.toColorInt() }.getOrElse { Color.GRAY } }
+        val parsedColor = if (context.isDarkMode) cachedColorDarkInt else cachedColorLightInt
         if (time.currentTextColor != parsedColor) {
             time.setTextColor(parsedColor)
         }
 
         val metrics = context.resources.displayMetrics
-        val targetSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat(), metrics)
-        if (abs(time.textSize - targetSizePx) > 0.5f) {
-            time.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
+        val targetSizeSp = cachedTextSizeSp
+        ensureDimens(metrics, targetSizeSp)
+
+        if (abs(time.textSize - cachedTextSizePx) > 0.5f) {
+            time.setTextSize(TypedValue.COMPLEX_UNIT_PX, cachedTextSizePx)
         }
 
-        ensureDimens(metrics)
         val edgeMarginPx = cachedEdgeMarginPx
         val verticalPaddingPx = cachedVerticalPaddingPx
 
@@ -247,7 +371,7 @@ object MessageTimeEnhancements : ClickableFeature(),
         val lp = time.layoutParams as? RelativeLayout.LayoutParams
         if (lp != null) {
             val targetMode = when {
-                isAlwaysCentered || msgInfo.type?.isSystem == true -> LAYOUT_MODE_CENTER
+                cachedAlwaysCentered || msgInfo.type?.isSystem == true -> LAYOUT_MODE_CENTER
                 msgInfo.isSelfSender -> LAYOUT_MODE_END
                 else -> LAYOUT_MODE_START
             }
@@ -353,13 +477,14 @@ object MessageTimeEnhancements : ClickableFeature(),
     }
 
     override fun onClick(context: ComponentActivity) {
+        ensureConfigInitialized()
         showComposeDialog(context) {
             val localizedContext = LocalWeKitLocalizedContext.current
-            var displayFormatInput by remember { mutableStateOf(TextFieldValue(displayFormat)) }
-            var timeFormatInput by remember { mutableStateOf(timeFormat) }
-            var textSizeInputRaw by remember { mutableStateOf(textSize.toString()) }
-            var isAlwaysCenteredInput by remember { mutableStateOf(isAlwaysCentered) }
-            var isAlwaysVisibleInput by remember { mutableStateOf(isAlwaysVisible) }
+            var displayFormatInput by remember { mutableStateOf(TextFieldValue(cachedDisplayFormat)) }
+            var timeFormatInput by remember { mutableStateOf(cachedTimeFormat) }
+            var textSizeInputRaw by remember { mutableStateOf(cachedTextSizeSp.toString()) }
+            var isAlwaysCenteredInput by remember { mutableStateOf(cachedAlwaysCentered) }
+            var isAlwaysVisibleInput by remember { mutableStateOf(cachedAlwaysVisible) }
             var textColorLightInput by remember { mutableStateOf(textColorLight) }
             var textColorDarkInput by remember { mutableStateOf(textColorDark) }
             var isFocused by remember { mutableStateOf(false) }
@@ -486,6 +611,7 @@ object MessageTimeEnhancements : ClickableFeature(),
                         isAlwaysVisible = isAlwaysVisibleInput
                         textColorLight = textColorLightInput
                         textColorDark = textColorDarkInput
+                        refreshConfigCache()
                         onDismiss()
                     }) { Text(stringResource(R.string.dialog_confirm)) }
                 },

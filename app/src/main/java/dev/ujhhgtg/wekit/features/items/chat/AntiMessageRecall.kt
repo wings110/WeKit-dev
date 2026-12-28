@@ -102,6 +102,8 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
     // MessageEntranceAnimation).
     private val dimmedContentViews =
         Collections.synchronizedMap(WeakHashMap<View, View>())
+    private val dimmedAvatarViews =
+        Collections.synchronizedMap(WeakHashMap<View, View>())
     private val badges = Collections.synchronizedMap(WeakHashMap<View, RecallBadge>())
 
     // Scenes currently recalling a self-sent message, keyed by the NetSceneRevokeMsg instance, so
@@ -307,11 +309,24 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         if (previous != null && previous !== contentView) previous.alpha = 1f
         contentView.alpha = RECALL_ALPHA
 
+        // 仅联系人撤回时让头像变暗，自己撤回保持原样
+        if (!msgInfo.isSelfSender) {
+            val avatarView = findAvatarView(view)
+            if (avatarView != null) {
+                val prevAvatar = dimmedAvatarViews.put(view, avatarView)
+                if (prevAvatar != null && prevAvatar !== avatarView) prevAvatar.alpha = 1f
+                avatarView.alpha = RECALL_ALPHA
+            }
+        } else {
+            dimmedAvatarViews.remove(view)?.alpha = 1f
+        }
+
         attachRecallBadge(view, msgInfo.isSelfSender, contentView)
     }
 
     private fun clearRecallStyle(view: View) {
         dimmedContentViews.remove(view)?.alpha = 1f
+        dimmedAvatarViews.remove(view)?.alpha = 1f
         removeRecallBadge(view)
     }
 
@@ -343,6 +358,9 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
             it.isVisible && isTaggedBubbleView(it) && !isAvatarView(it)
         }
     }
+
+    private fun findAvatarView(view: View): View? =
+        view.findViewWhich { it.isVisible && isAvatarView(it) }
 
     private fun isAvatarView(view: View): Boolean {
         val isAvatarClass = avatarClassCache.getOrPut(view.javaClass) {
