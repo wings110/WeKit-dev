@@ -56,6 +56,7 @@ import dev.ujhhgtg.wekit.utils.serialization.XmlUtils.extractXmlAttr
 import dev.ujhhgtg.wekit.utils.serialization.XmlUtils.extractXmlTag
 import org.json.JSONObject
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.query.enums.MatchType
 import org.luckypray.dexkit.query.matchers.base.AccessFlagsMatcher
 import org.luckypray.dexkit.result.FieldUsingType
 import java.io.ByteArrayOutputStream
@@ -101,6 +102,8 @@ object WeMessageApi : ApiFeature(), IResolveDex {
     override val descriptionRes = R.string.feature_we_message_api_description
 
     private const val NOTIFICATION_THUMBNAIL_MIN_EDGE_DP = 180
+    private const val STICKER_CACHE_CLEANUP_INTERVAL_MS = 60 * 60 * 1000L
+    private const val MAX_WXGF_PROBE_BYTES = 20 * 1024 * 1024L
 
     // -------------------------------------------------------------------------------------
     // 基础消息类
@@ -150,6 +153,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             modifiers(AccessFlagsMatcher(Modifier.STATIC))
         }
     }
+
     private val methodPostToQueue by dexMethod {
         searchPackages("com.tencent.mm.modelbase")
         matcher {
@@ -157,6 +161,14 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             paramTypes(classNetSceneBase.data.name)
             returnType = "boolean"
             usingNumbers(0)
+            // WeChat 8.0.82: t1.q(o1) is public final (stale account check) and also uses 0;
+            // t1.h(o1) is public (non-final) and delegates to i(o1, 0).
+            modifiers(AccessFlagsMatcher(Modifier.PUBLIC, MatchType.Equals))
+            addInvoke {
+                declaredClass = classNetSceneQueue.data.name
+                paramTypes(classNetSceneBase.data.name, "int")
+                returnType = "boolean"
+            }
         }
     }
 
@@ -420,7 +432,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
     }
 
     // -------------------------------------------------------------------------------------
-    // 运行时缓存
+    // 运行时缓存（避免高频调用重复反射查找与对象分配）
     // -------------------------------------------------------------------------------------
 
     // 基础 & 文本
@@ -434,6 +446,78 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             }.self
     }
 
+    private val convertFromContentValuesMethod: Method by lazy {
+        classMsgInfo.clazz.reflekt().firstMethod {
+            name = "convertFrom"
+            parameters(ContentValues::class, Boolean::class)
+            superclass()
+        }.self
+    }
+
+    private val convertFromCursorMethod: Method by lazy {
+        classMsgInfo.clazz.reflekt().firstMethod {
+            name = "convertFrom"
+            parameters(Cursor::class)
+            returnType = void
+        }.self
+    }
+
+    // 表情发送 / 解密
+    private val sendEmojiMethod: Method by lazy {
+        WeServiceApi.emojiMgrImpl.reflekt().firstMethod {
+            parameters {
+                it[0] == BString &&
+                    it[1] == WeServiceApi.methodSaveEmojiThumb.method.declaringClass &&
+                    it[2] == classMsgInfo.clazz
+            }
+            returnType = void
+        }.self
+    }
+
+    private val emojiFileEncryptMgrGetInstanceMethod: Method by lazy {
+        classEmojiFileEncryptMgr.reflekt().firstMethod {
+            modifiers(Modifiers.STATIC)
+            parameterCount = 0
+        }.self
+    }
+
+    private val emojiFileEncryptMgrDecodeMethod: Method by lazy {
+        val mgr = emojiFileEncryptMgrGetInstanceMethod.invoke(null)!!
+        mgr.reflekt().firstMethod {
+            parameters(IEmojiInfo::class)
+            returnType = ByteArray::class
+        }.self
+    }
+
+    // 拍一拍
+    private val patStrMethod: Method by lazy {
+        val patService = WeServiceApi.getServiceByClass(classPatMsgExtension.clazz)
+        patService.reflekt()
+            .firstMethod { parameters(String::class, String::class); returnType = String::class }
+            .self
+    }
+
+    private val patPairMethod: Method by lazy {
+        val patService = WeServiceApi.getServiceByClass(classPatMsgExtension.clazz)
+        patService.reflekt()
+            .firstMethod {
+                parameters(
+                    String::class,
+                    String::class,
+                    String::class,
+                    String::class,
+                    Int::class.java,
+                    Long::class.java,
+                )
+                returnType = android.util.Pair::class.java
+            }
+            .self
+    }
+
+    // 引用消息
+    @Volatile
+    private var cachedFooterQuoteMethod: Method? = null
+
     // 图片
     private val imageServiceApiClass: Class<*> by lazy {
         classImageServiceImpl.clazz.interfaces.first {
@@ -443,8 +527,8 @@ object WeMessageApi : ApiFeature(), IResolveDex {
     private val sendImageMethod: Method by lazy {
         classImageServiceImpl.clazz.declaredMethods.first { m ->
             m.parameterCount == 1 &&
-                    m.parameterTypes[0] == classImageTask.clazz &&
-                    m.returnType.name.contains("flow", ignoreCase = true)
+                m.parameterTypes[0] == classImageTask.clazz &&
+                m.returnType.name.contains("flow", ignoreCase = true)
         }
     }
     private val taskConstructor: Constructor<*> by lazy {
@@ -465,7 +549,16 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             returnType = String::class
         }.self
     }
+
+    @Volatile
     private var storageAccPathMethod: Method? = null  // b0.e (动态解析)
+
+    @Volatile
+    private var cachedAccountDir: Path? = null
+
+    @Volatile
+    private var lastStickerCacheCleanupMs: Long = 0L
+
     private val pathGenMethod: Method by lazy {
         classPathUtil.reflekt().firstMethod {
             modifiers(Modifiers.STATIC)
@@ -473,6 +566,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             returnType = String::class
         }.self
     }
+
     private const val TAG = "WeMessageApi"
     private const val MAX_EMOJI_DIMENSION = 1024
     private const val STICKER_SEND_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000L
@@ -698,11 +792,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
 
     fun convertMsgInfoInstanceFromContentValues(contentValues: ContentValues): Any {
         val msgInfo = classMsgInfo.clazz.createInstance()
-        msgInfo.reflekt().firstMethod {
-            name = "convertFrom"
-            parameters(ContentValues::class, Boolean::class)
-            superclass()
-        }.invoke(contentValues, true)
+        convertFromContentValuesMethod.invoke(msgInfo, contentValues, true)
         return msgInfo
     }
 
@@ -788,7 +878,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
      */
     fun getMsgInfoInstanceByMsgSvrId(msgSvrId: Long, talker: String? = null): Any {
         val resolvedTalker = talker ?: getTalkerByMsgSvrId(msgSvrId)
-        ?: error("failed to resolve talker for msgSvrId=$msgSvrId")
+            ?: error("failed to resolve talker for msgSvrId=$msgSvrId")
         return methodGetMsgInfoByTalkerAndSvrId.method.invoke(
             WeServiceApi.msgInfoStorage, resolvedTalker, msgSvrId
         )!!
@@ -796,11 +886,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
 
     fun convertMsgInfoInstanceFromCursor(cursor: Cursor): Any {
         val msgInfo = classMsgInfo.clazz.createInstance()
-        msgInfo.reflekt().firstMethod {
-            name = "convertFrom"
-            parameters(Cursor::class)
-            returnType = void
-        }.invoke(cursor)
+        convertFromCursorMethod.invoke(msgInfo, cursor)
         return msgInfo
     }
 
@@ -814,10 +900,14 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         return WeDatabaseApi.getDisplayName(sender)
     }
 
+    private fun isTextLikeType(typeCode: Int): Boolean = when (typeCode) {
+        1, 11, 21, 31, 36, 301989937, 1107296305 -> true
+        else -> false
+    }
+
     private fun quoteSourceContent(source: MessageInfo): String {
         var value = source.actualContent
-        val textLikeTypes = setOf(1, 11, 21, 31, 36, 301989937, 1107296305)
-        if (source.typeCode !in textLikeTypes) {
+        if (!isTextLikeType(source.typeCode)) {
             val xmlStart = value.indexOf('<')
             if (xmlStart > 0) value = value.substring(xmlStart)
         }
@@ -889,9 +979,6 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         require(content.isNotEmpty()) { "quote content is empty" }
         require(source.id > 0L && source.talker.isNotEmpty()) { "quote source is invalid" }
 
-        // Never parse and resend the stored type-57 XML here. Its outer <fromusername>
-        // belongs to the original sender. A fresh AppMessage mirrors ChatFooter's native
-        // quote path, so WeChat creates the new envelope while MsgQuoteItem supplies refermsg.
         val appMessage = classAppMessage.clazz.createInstance()
         fieldQuoteAppTitle.field.set(appMessage, content)
         fieldQuoteAppType.field.setInt(appMessage, 57)
@@ -921,7 +1008,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         }
         WeLogger.i(
             TAG,
-                "sendNativeQuote: destination=$talker, sourceMsgId=${source.id}, " +
+            "sendNativeQuote: destination=$talker, sourceMsgId=${source.id}, " +
                 "sourceMsgSvrId=${source.serverId}, sourceTalker=${source.talker}, " +
                 "contentLength=${content.length}, statusCode=0, " +
                 "localMsgId=${result.localMsgId}, relationInserted=$relationInserted",
@@ -1002,22 +1089,17 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         return sendQuoteText(talker, msgSvrId, content)
     }
 
-    /**
-     * Sends a local sticker using the same format routing as FunBox's DLC/CVm/GFh path.
-     * WeChat's direct EmojiInfo upload accepts GIF and bounded PNG, but raw WebP can leave
-     * the resulting type-47 message permanently pending.
-     */
     fun sendSticker(toUser: String, path: String): Boolean {
         return runCatching {
             val source = path.asPath
             require(source.isRegularFile()) { "sticker source does not exist" }
 
-            cleanupStickerSendCache()
+            cleanupStickerSendCacheIfNeeded()
             val info = inspectStickerFile(source)
             WeLogger.i(
                 TAG,
                 "sticker inspected: format=${info.format}, bytes=${info.byteCount}, " +
-                        "dimensions=${info.width}x${info.height}"
+                    "dimensions=${info.width}x${info.height}"
             )
 
             when (info.format) {
@@ -1082,6 +1164,16 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         }
     }
 
+    private fun invokeSendEmoji(toUser: String, emojiObj: Any) {
+        val method = sendEmojiMethod
+        val emojiMgr = WeServiceApi.emojiMgrImpl
+        when (method.parameterCount) {
+            4 -> method.invoke(emojiMgr, toUser, emojiObj, null, null)
+            5 -> method.invoke(emojiMgr, toUser, emojiObj, null, null, 0)
+            else -> method.invoke(emojiMgr, toUser, emojiObj, null)
+        }
+    }
+
     fun sendEmoji(toUser: String, path: String): Boolean {
         return runCatching {
             val md5 = WeServiceApi.processEmojiPath(path)
@@ -1090,29 +1182,12 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             WeLogger.i(
                 TAG,
                 "emoji imported: type=${emojiThumb.intField("field_type")}, " +
-                        "size=${emojiThumb.intField("field_size")}, " +
-                        "start=${emojiThumb.intField("field_start")}, " +
-                        "reserved4=${emojiThumb.intField("field_reserved4")}"
+                    "size=${emojiThumb.intField("field_size")}, " +
+                    "start=${emojiThumb.intField("field_start")}, " +
+                    "reserved4=${emojiThumb.intField("field_reserved4")}"
             )
 
-            val sendMethod = WeServiceApi.emojiMgrImpl.reflekt().firstMethod {
-                parameters {
-                    it[0] == BString &&
-                            it[1] == WeServiceApi.methodSaveEmojiThumb.method.declaringClass &&
-                            it[2] == classMsgInfo.clazz
-                }
-                returnType = void
-            }
-
-            val paramCount = sendMethod.self.parameterCount
-            if (paramCount == 4) {
-                sendMethod.invoke(toUser, emojiThumb, null, null)
-            } else if (paramCount != 5) {
-                sendMethod.invoke(toUser, emojiThumb, null)
-            } else {
-                sendMethod.invoke(toUser, emojiThumb, null, null, 0)
-            }
-
+            invokeSendEmoji(toUser, emojiThumb)
             true
         }.getOrElse {
             WeLogger.e(TAG, "failed to send emoji by path", it)
@@ -1136,8 +1211,8 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             headerSize >= 3 && header.hasMagic(0, 0x47, 0x49, 0x46) -> StickerFileFormat.GIF
             headerSize >= 8 && header.hasMagic(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) -> StickerFileFormat.PNG
             headerSize >= 12 &&
-                    header.hasMagic(0, 0x52, 0x49, 0x46, 0x46) &&
-                    header.hasMagic(8, 0x57, 0x45, 0x42, 0x50) -> StickerFileFormat.WEBP
+                header.hasMagic(0, 0x52, 0x49, 0x46, 0x46) &&
+                header.hasMagic(8, 0x57, 0x45, 0x42, 0x50) -> StickerFileFormat.WEBP
 
             headerSize >= 3 && header.hasMagic(0, 0xff, 0xd8, 0xff) -> StickerFileFormat.JPEG
             isWxgf(path) -> StickerFileFormat.WXGF
@@ -1158,8 +1233,10 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         expected.indices.all { this[offset + it].toInt() and 0xff == expected[it] }
 
     private fun isWxgf(path: Path): Boolean = runCatching {
+        val size = path.fileSize()
+        if (size <= 0L || size > MAX_WXGF_PROBE_BYTES) return@runCatching false
         val bytes = path.readBytes()
-        bytes.isNotEmpty() && MMWXGFJNI.isWxGF(bytes, bytes.size)
+        MMWXGFJNI.isWxGF(bytes, bytes.size)
     }.getOrElse {
         WeLogger.w(TAG, "WXGF detection failed", it)
         false
@@ -1199,7 +1276,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             .takeIf { it.length in 1..8 && it.all(Char::isLetterOrDigit) }
             ?: "img"
         val retained = KnownPaths.moduleCache /
-                "sticker-send-image-${System.currentTimeMillis()}-${UUID.randomUUID()}.$extension"
+            "sticker-send-image-${System.currentTimeMillis()}-${UUID.randomUUID()}.$extension"
         source.copyTo(retained, StandardCopyOption.REPLACE_EXISTING)
         WeLogger.i(TAG, "sticker send route: ordinary image ($reason), source retained in cache")
         return sendImage(toUser, retained.absolutePathString()).also { success ->
@@ -1207,8 +1284,11 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         }
     }
 
-    private fun cleanupStickerSendCache() {
-        val cutoff = System.currentTimeMillis() - STICKER_SEND_CACHE_MAX_AGE_MS
+    private fun cleanupStickerSendCacheIfNeeded() {
+        val now = System.currentTimeMillis()
+        if (now - lastStickerCacheCleanupMs < STICKER_CACHE_CLEANUP_INTERVAL_MS) return
+        lastStickerCacheCleanupMs = now
+        val cutoff = now - STICKER_SEND_CACHE_MAX_AGE_MS
         runCatching {
             KnownPaths.moduleCache.listDirectoryEntries().filter {
                 it.isRegularFile() &&
@@ -1226,25 +1306,7 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         return runCatching {
             WeLogger.i(TAG, "sending registered emoji")
             val emojiInfo = WeServiceApi.getEmojiInfoByMd5(md5)
-
-            val sendMethod = WeServiceApi.emojiMgrImpl.reflekt().firstMethod {
-                parameters {
-                    it[0] == BString &&
-                            it[1] == WeServiceApi.methodSaveEmojiThumb.method.declaringClass &&
-                            it[2] == classMsgInfo.clazz
-                }
-                returnType = void
-            }
-
-            val paramCount = sendMethod.self.parameterCount
-            if (paramCount == 4) {
-                sendMethod.invoke(toUser, emojiInfo, null, null)
-            } else if (paramCount != 5) {
-                sendMethod.invoke(toUser, emojiInfo, null)
-            } else {
-                sendMethod.invoke(toUser, emojiInfo, null, null, 0)
-            }
-
+            invokeSendEmoji(toUser, emojiInfo)
             true
         }.getOrElse {
             WeLogger.e(TAG, "failed to send registered emoji", it)
@@ -1255,24 +1317,10 @@ object WeMessageApi : ApiFeature(), IResolveDex {
     fun sendPat(toUser: String, patTargetWxId: String): Boolean {
         return try {
             WeLogger.i(TAG, "sending pat to $patTargetWxId in $toUser")
-            // Get PatMsgExtension service instance (C1387 ≈ C1104.m2574 → classPatMsgExtension)
             val patService = WeServiceApi.getServiceByClass(classPatMsgExtension.clazz)
-            // First reflection: find method returning String with 2 String params → m1650(patTarget, talker)
-            val strMethod = patService.reflekt()
-                .firstMethod { parameters(String::class, String::class); returnType = String::class }
-                .self
-            val str11 = strMethod.invoke(patService, patTargetWxId, toUser) as String
-            // timestamp = (int)(System.currentTimeMillis() / 1000)
+            val str11 = patStrMethod.invoke(patService, patTargetWxId, toUser) as String
             val timestamp = (System.currentTimeMillis() / 1000).toInt()
-            // Second reflection: find method returning Pair with 6 params → m1650(talker, selfWxId, patTarget, str11, timestamp, 0L)
-            val pairMethod = patService.reflekt()
-                .firstMethod {
-                    parameters(String::class, String::class, String::class, String::class, Int::class.java, Long::class.java)
-                    returnType = android.util.Pair::class.java
-                }
-                .self
-            val pair = pairMethod.invoke(patService, toUser, WeApi.selfWxId, patTargetWxId, str11, timestamp, 0L)
-            // Dispatch via background thread
+            val pair = patPairMethod.invoke(patService, toUser, WeApi.selfWxId, patTargetWxId, str11, timestamp, 0L)
             thread {
                 try {
                     val netScene = ctorNetSceneSendPat.newInstance(pair, toUser, patTargetWxId, 0)
@@ -1317,26 +1365,23 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         }
     }
 
-fun sendVideo(toUser: String, videoPath: String): Boolean {
+    fun sendVideo(toUser: String, videoPath: String): Boolean {
         return try {
             WeLogger.i(TAG, "sending video via WXMediaMessage: $videoPath to $toUser")
-            
-            // 使用微信官方 SDK 结构发送本地视频，完美避开底层 ImportMultiVideo 参数重构的问题
             val fileObject = WXFileObject()
             fileObject.filePath = videoPath
-            
+
             val mediaMessage = WXMediaMessage()
             mediaMessage.mediaObject = fileObject
             mediaMessage.title = java.io.File(videoPath).name
-            
-            // 使用您已经 Hook 好的 methodShareFile (类型为 4 表示视频)
+
             methodShareFile.method.invoke(
                 null,
                 mediaMessage,
-                "",  // appId 可为空
-                "",  // appName
-                toUser, // 目标对话
-                4,   // 注意：2是普通文件，3是URL/网页，4是视频 (如果微信SDK定义没变)
+                "",
+                "",
+                toUser,
+                4,
                 null
             )
             true
@@ -1368,23 +1413,17 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /**
-     * 动态解析 AccPath 获取方法
-     */
     private fun getAccPath(): String {
         val storageObj = WeDatabaseApi.methodGetStorage.method.invoke(null)
             ?: error("Kernel.getStorage() failed (returned null)")
 
-        if (storageAccPathMethod != null) {
-            return storageAccPathMethod!!.invoke(storageObj) as String
-        }
+        storageAccPathMethod?.let { return it.invoke(storageObj) as String }
 
         WeLogger.i(TAG, "resolving AccPath method... StorageClass=${storageObj.javaClass.name}")
 
         var currentClass: Class<*>? = storageObj.javaClass
         var scanCount = 0
 
-        // 递归扫描类继承链
         while (currentClass != null && currentClass != Any::class.java) {
             val methods = currentClass.declaredMethods.filter {
                 it.parameterCount == 0 && it.returnType == String::class.java
@@ -1393,30 +1432,23 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
 
             for (m in methods) {
                 try {
-                    // 排除干扰项
                     if (m.name == "toString") continue
-
                     m.makeAccessible()
                     val result = m.invoke(storageObj) as? String
-
-                    // 特征校验：包含 "MicroMsg" 且以 "/" 结尾
                     if (result != null && result.contains("MicroMsg") && result.endsWith("/")) {
                         storageAccPathMethod = m
                         WeLogger.i(TAG, "resolved AccPath method: ${m.name}, path: $result")
                         return result
                     }
                 } catch (_: Throwable) {
-                    // ignore
                 }
             }
-            // 向上查找父类
             currentClass = currentClass.superclass
         }
 
         error("failed to resolve AccPath method (scanned $scanCount candidates, StorageClass=${storageObj.javaClass.name})")
     }
 
-    /** 发送图片消息 */
     fun sendImage(toUser: String, imgPath: String): Boolean {
         return try {
             val serviceObj = WeServiceApi.getServiceByClass(imageServiceApiClass)
@@ -1495,8 +1527,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
 
     private fun createSendMsgScene(toUser: String, content: String): Any {
         val constructor = ctorNetSceneSendMsg.constructor
-        // The six-argument signature accepts an explicit msgsource. Empty preserves
-        // the host-generated source used by the original five-argument constructor.
         return if (constructor.parameterCount == 6) {
             constructor.newInstance(toUser, content, 1, 0, null, "")
         } else {
@@ -1504,7 +1534,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /** 发送文本消息 */
     fun sendText(toUser: String, text: String): Boolean {
         return try {
             WeLogger.i(TAG, "sending text message: $text")
@@ -1517,7 +1546,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /** 发送文件消息 */
     fun sendFile(talker: String, filePath: String, title: String, appId: String? = null): Boolean {
         return try {
             WeLogger.i(TAG, "sending file message: $filePath")
@@ -1536,19 +1564,12 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
 
     fun getVoiceFullPath(encPath: String): String {
         val m = methodGetAmrFullPath.method
-        var service: Any? = null
-        if (!Modifier.isStatic(m.modifiers)) {
-            service = WeServiceApi.getServiceByClass(m.declaringClass)
-        }
-        return methodGetAmrFullPath.method.invoke(service, null, encPath, true) as String
+        val service = if (!Modifier.isStatic(m.modifiers)) {
+            WeServiceApi.getServiceByClass(m.declaringClass)
+        } else null
+        return m.invoke(service, null, encPath, true) as String
     }
 
-    // WeChat marks a received voice message as read (clearing the unplayed red dot) by
-    // flipping the played flag inside the voice content string and persisting it — see
-    // w21.x0.q(MsgInfo) (classVoiceLogic), the only static void(MsgInfo) method in that class,
-    // invoked from AutoPlay.startPlay before playback. We call it directly so features that
-    // consume a voice message without going through playback (e.g. auto speech-to-text) can
-    // clear the red dot the same way WeChat would.
     fun markVoicePlayed(msgInfo: MessageInfo) {
         classVoiceLogic.clazz.reflekt()
             .firstMethod {
@@ -1562,7 +1583,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         val method = methodSetVoice.method
         return when (method.parameterCount) {
             4 -> method.invoke(null, fileName, durationMs, 0, null)
-            // Empty msgsource lets VoiceLogic generate the normal outgoing source.
             5 -> method.invoke(null, fileName, durationMs, 0, null, "")
             else -> error("unsupported VoiceLogic.setVoice signature: $method")
         } as Boolean
@@ -1570,7 +1590,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
 
     fun sendVoice(toUser: String, path: String, durationMs: Int): Boolean {
         var succeeded = runCatching {
-            // 准备文件
             val fileName = voiceNameGenMethod.invoke(getReceiverForMethod(voiceNameGenMethod), toUser, "amr_") as? String
                 ?: error("failed to generate voice name")
             val accPath = getAccPath()
@@ -1581,7 +1600,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
 
             if (!copyFileViaVfs(path, destFullPath)) return false
 
-            // 设置语音信息
             val finalDurationMs = durationMs.coerceIn(1, 60_000)
             val setVoiceResult = setVoice(fileName, finalDurationMs)
 
@@ -1644,7 +1662,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
 
     private fun startVoiceService() {
         runCatching {
-            // 获取 SceneVoiceService 实例
             val serviceType = methodStartRecvAndSend.method.declaringClass
 
             val getServiceMethod = classSceneVoiceService.reflekt().firstMethod {
@@ -1656,9 +1673,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
             val service = getServiceMethod.invoke(getReceiverForMethod(getServiceMethod))
                 ?: error("SceneVoiceService.getVoiceService returned null")
 
-            // 优先调用 run()：它会在服务自身的 looper 线程上派发发送任务。
-            // 直接在 IO 线程调用 startRecvAndSend 会因构造 Handler 时无 Looper
-            // 抛出 "looper and serial is null!"，导致发送卡死转圈，必须重启微信。
             val runMethod = runCatching {
                 if (methodRunVoiceService.isPlaceholder) return@runCatching null
                 methodRunVoiceService.method.makeAccessible()
@@ -1685,9 +1699,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         return WeAppMsgApi.sendXmlAppMsg(target, title, appId, null, null, xmlContent)
     }
 
-    /**
-     * 使用微信内部 VFS 引擎进行物理拷贝
-     */
     private fun copyFileViaVfs(src: String, dst: String): Boolean {
         WeLogger.d(TAG, "VFS Copy: $src -> $dst")
         return try {
@@ -1703,7 +1714,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
                 }
             }
 
-            // 校验
             val exists = vfsExistsMethod.invoke(null, dst) as? Boolean ?: false
             if (exists) {
                 WeLogger.i(TAG, "VFS copy succeeded")
@@ -1738,15 +1748,7 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
                 this.thumbData = thumbData
                 this.mediaObject = mediaObject
             }
-            methodShareFile.method.invoke(
-                null,
-                mediaMessage,
-                appId ?: "",
-                "",
-                talker,
-                3,
-                null
-            )
+            methodShareFile.method.invoke(null, mediaMessage, appId ?: "", "", talker, 3, null)
             true
         } catch (e: Exception) {
             WeLogger.e(TAG, "shareWebpage failed", e)
@@ -1771,15 +1773,7 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
                 this.thumbData = thumbData
                 this.mediaObject = mediaObject
             }
-            methodShareFile.method.invoke(
-                null,
-                mediaMessage,
-                appId ?: "",
-                "",
-                talker,
-                3,
-                null
-            )
+            methodShareFile.method.invoke(null, mediaMessage, appId ?: "", "", talker, 3, null)
             true
         } catch (e: Exception) {
             WeLogger.e(TAG, "shareVideo failed", e)
@@ -1797,15 +1791,7 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
             mediaObject.text = text
             val mediaMessage = WXMediaMessage()
             mediaMessage.mediaObject = mediaObject
-            methodShareFile.method.invoke(
-                null,
-                mediaMessage,
-                appId ?: "",
-                "",
-                talker,
-                3,
-                null
-            )
+            methodShareFile.method.invoke(null, mediaMessage, appId ?: "", "", talker, 3, null)
             true
         } catch (e: Exception) {
             WeLogger.e(TAG, "shareText failed", e)
@@ -1833,15 +1819,7 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
                 this.thumbData = thumbData
                 this.mediaObject = mediaObject
             }
-            methodShareFile.method.invoke(
-                null,
-                mediaMessage,
-                appId ?: "",
-                "",
-                talker,
-                3,
-                null
-            )
+            methodShareFile.method.invoke(null, mediaMessage, appId ?: "", "", talker, 3, null)
             true
         } catch (e: Exception) {
             WeLogger.e(TAG, "shareMusic failed", e)
@@ -1875,15 +1853,7 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
                 this.thumbData = thumbData
                 this.mediaObject = mediaObject
             }
-            methodShareFile.method.invoke(
-                null,
-                mediaMessage,
-                appId ?: "",
-                "",
-                talker,
-                3,
-                null
-            )
+            methodShareFile.method.invoke(null, mediaMessage, appId ?: "", "", talker, 3, null)
             true
         } catch (e: Exception) {
             WeLogger.e(TAG, "shareMusicVideo failed", e)
@@ -1912,15 +1882,7 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
                 this.thumbData = thumbData
                 this.mediaObject = mediaObject
             }
-            methodShareFile.method.invoke(
-                null,
-                mediaMessage,
-                appId ?: "",
-                "",
-                talker,
-                3,
-                null
-            )
+            methodShareFile.method.invoke(null, mediaMessage, appId ?: "", "", talker, 3, null)
             true
         } catch (e: Exception) {
             WeLogger.e(TAG, "shareMiniProgram failed", e)
@@ -1930,15 +1892,7 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
 
     fun sendMediaMsg(talker: String, mediaMessage: Any, appId: String?): Boolean {
         return try {
-            methodShareFile.method.invoke(
-                null,
-                mediaMessage,
-                appId ?: "",
-                "",
-                talker,
-                3,
-                null
-            )
+            methodShareFile.method.invoke(null, mediaMessage, appId ?: "", "", talker, 3, null)
             true
         } catch (e: Exception) {
             WeLogger.e(TAG, "sendMediaMsg failed", e)
@@ -1947,9 +1901,7 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
     }
 
     val selfCustomWxId: String
-        get() {
-            return getSelfAliasMethod.invoke(null) as? String ?: ""
-        }
+        get() = getSelfAliasMethod.invoke(null) as? String ?: ""
 
     fun getMsgInfoFromTag(tag: Any): Any {
         val mGetMsgInfo = tag.reflekt()
@@ -1992,9 +1944,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    // com.tencent.mm.pluginsdk.model.app 里的 "自动下载文件" Runnable (8069 为 b0, 8074 为 c0),
-    // 构造参数为一个 MsgInfo, run() 会解析 appmsg XML、创建 appattach 行并向 CDN 发起下载任务。
-    // 这正是微信里点击文件气泡"下载/缓存"所走的逻辑。
     private val classAppAttachAutoDownload by dexClass {
         searchPackages("com.tencent.mm.pluginsdk.model.app")
         matcher {
@@ -2006,7 +1955,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /** 从 message 表读取指定 msgSvrId 消息的 imgPath 字段 (贴纸为 md5, 语音为加密路径)。 */
     private fun queryImgPathByMsgSvrId(msgSvrId: Long): String? {
         val rows = WeDatabaseApi.rawQuery(
             "SELECT imgPath FROM message WHERE msgSvrId=?",
@@ -2026,7 +1974,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         val thumbImgPath: String?,
         val offset: Long,
         val totalLen: Long,
-        /** reserved1: 若 > 0, 表示存在"原图"行, 值为原图行的 id (仅基础行有意义)。 */
         val hdImgId: Long,
     ) {
         val isComplete: Boolean get() = offset == totalLen
@@ -2057,7 +2004,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /** 按 id 查 ImgInfo2 行 (用于查找基础行 reserved1 指向的"原图"行)。 */
     private fun queryImgInfoRowById(id: Long): ImgInfoRow? {
         val rows = WeDatabaseApi.rawQuery(
             "SELECT $IMG_INFO_COLUMNS FROM ImgInfo2 WHERE id=?",
@@ -2089,9 +2035,9 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         WeServiceApi.imageInfoStorage.reflekt().firstMethod {
             parameters {
                 it.size == 3 &&
-                        it[0] == classMsgInfo.clazz &&
-                        it[1].isEnum &&
-                        it[2] == String::class.java
+                    it[0] == classMsgInfo.clazz &&
+                    it[1].isEnum &&
+                    it[2] == String::class.java
             }
             returnType = String::class.java
         }.self
@@ -2110,8 +2056,8 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         bytes.size >= 8 && bytes.hasMagic(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) -> "image/png"
         bytes.size >= 3 && bytes.hasMagic(0, 0x47, 0x49, 0x46) -> "image/gif"
         bytes.size >= 12 &&
-                bytes.hasMagic(0, 0x52, 0x49, 0x46, 0x46) &&
-                bytes.hasMagic(8, 0x57, 0x45, 0x42, 0x50) -> "image/webp"
+            bytes.hasMagic(0, 0x52, 0x49, 0x46, 0x46) &&
+            bytes.hasMagic(8, 0x57, 0x45, 0x42, 0x50) -> "image/webp"
 
         else -> null
     }
@@ -2225,9 +2171,9 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
                             destination,
                             deadlineElapsedRealtime,
                             minimumEdgePixels = (
-                                    HostInfo.application.resources.displayMetrics.density *
-                                            NOTIFICATION_THUMBNAIL_MIN_EDGE_DP
-                                    ).toInt(),
+                                HostInfo.application.resources.displayMetrics.density *
+                                    NOTIFICATION_THUMBNAIL_MIN_EDGE_DP
+                                ).toInt(),
                         )?.let { return it }
                     }
                     previousPath = resolvedPath
@@ -2257,11 +2203,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         return materializeImageBytes(sourceBytes, destination, deadlineElapsedRealtime)
     }
 
-    /**
-     * 解析 ImgInfo2 行对应的、已真正落地到 image2/ 的大图文件。
-     * 微信可能把大图存为 bigImgPath / hevcPath / midImgPath 其中之一 (原图/HEVC 场景),
-     * 因此逐个尝试并要求文件确实存在且非空。
-     */
     private fun resolveExistingImageFile(row: ImgInfoRow): Path? {
         if (!row.isComplete) return null
         return listOfNotNull(row.bigImgPath, row.hevcPath, row.midImgPath)
@@ -2271,17 +2212,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
             }
     }
 
-    /**
-     * 确保图片已缓存到微信内部 image2/ 存储, 返回真正落地的图片文件。
-     *
-     * 若消息带"原图" (发送方勾选原图), ImgInfo2 基础行的 reserved1 会指向另一"原图"行,
-     * 该行携带原图自己的 CDN key。微信"查看原图"正是对原图行的 localId 触发下载。
-     * 因此: 有原图则下载原图行, 否则下载基础行 (即微信压缩过的大图)。
-     *
-     * 注意: 不能依赖 ImgInfo2.iscomplete —— 该列 DEFAULT 1, 且微信只按 offset<totalLen?0:1 写它,
-     * 未下载的行也会读到 1; 微信内部判定完成用的是 totalLen==offset。同理 bigImgPath 被下载服务
-     * 在真正写入文件字节 *之前* 就从 SERVERID:// 改写为最终文件名, 所以只能以磁盘上文件是否存在为准。
-     */
     private fun ensureImageCachedFile(
         msgSvrId: Long,
         deadlineElapsedRealtime: Long,
@@ -2293,7 +2223,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
             pollIntervalMillis,
         ) ?: return null
 
-        // 有原图行则优先下载原图, 否则退回基础行
         val targetRow = if (baseRow.hdImgId > 0L) {
             queryImgInfoRowById(baseRow.hdImgId)
                 ?.also {
@@ -2307,10 +2236,8 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
             baseRow
         }
 
-        // 已在磁盘上则直接返回
         resolveExistingImageFile(targetRow)?.let { return it }
 
-        // 触发 CDN 下载, 轮询直到文件真正落地。talker 用基础行的 (原图行可能未存 msgTalker)。
         if (!triggerDownload(targetRow.localId, targetRow.talker.ifEmpty { baseRow.talker })) return null
         return pollUntilImageFileExists(
             targetRow.localId,
@@ -2319,11 +2246,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         )
     }
 
-    /**
-     * 缓存图片: 让微信把大图从 CDN 下载到它自己的 image2/ 存储 (相当于在聊天里点击图片下载)。
-     * 缓存与下载分离 —— 此方法只负责把图片缓存到微信内部, 不解码也不拷贝到 Download/WeKit/。
-     * @return 缓存后大图在微信内部的绝对路径, 失败返回 null
-     */
     fun cacheImage(msgSvrId: Long): String? {
         return try {
             ensureImageCachedFile(
@@ -2337,10 +2259,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /**
-     * 下载图片: 先确保图片已缓存到微信内部, 再进行 WXGF 解码并保存到 Download/WeKit/。
-     * @return 保存到 Download/WeKit/ 后的绝对路径, 失败返回 null
-     */
     fun downloadImage(msgSvrId: Long): String? {
         return try {
             val file = ensureImageCachedFile(
@@ -2391,7 +2309,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /** 轮询直到该 ImgInfo2 行的图片文件真正落地到磁盘 (以文件存在为准, 而非 iscomplete 标志)。 */
     private fun pollUntilImageFileExists(
         imgLocalId: Long,
         deadlineElapsedRealtime: Long,
@@ -2408,7 +2325,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
     private fun decodeAndSave(file: Path): String? {
         return try {
             val bytes = file.readBytes()
-            // 大图可能是 WXGF 编码, 尝试解码; 解码失败则视为普通图片直接使用原字节
             val decoded = MMWXGFJNI.wxam2PicBuf(
                 bytes, 0, MMWXGFJNI.WXAM_SCENE_MISC
             ) ?: bytes
@@ -2426,22 +2342,19 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
     }
 
     private fun resolveImageFile(bigImgPath: String): Path? {
-        // 少数字段可能已是绝对路径, 直接使用
         if (bigImgPath.startsWith("/")) return bigImgPath.asPath
-        // image2/xx/yy/<name> 需要文件名至少 4 个字符
         if (bigImgPath.length < 4) return null
-        val microMsgPath = HostInfo.application.filesDir.asPath.parent / "MicroMsg"
-        val accountDir = microMsgPath.listDirectoryEntries()
-            .filter { it.isDirectory() && it.fileName.toString().length == 32 }
-            .maxByOrNull { it.getLastModifiedTime().toMillis() }
-            ?: return null
+        val accountDir = cachedAccountDir?.takeIf { it.isDirectory() } ?: run {
+            val microMsgPath = HostInfo.application.filesDir.asPath.parent / "MicroMsg"
+            microMsgPath.listDirectoryEntries()
+                .filter { it.isDirectory() && it.fileName.toString().length == 32 }
+                .maxByOrNull { it.getLastModifiedTime().toMillis() }
+                ?.also { cachedAccountDir = it }
+                ?: return null
+        }
         return accountDir / "image2" / bigImgPath.take(2) / bigImgPath.substring(2, 4) / bigImgPath
     }
 
-    /**
-     * 根据 md5 解密贴纸；WXGF 转为 GIF，标准图片格式保持原数据。
-     * @return 保存后的文件路径, 失败返回 null
-     */
     fun decodeStickerToFile(md5: String, destination: Path): Path? =
         decodeStickerToFile(md5, destination, logFailure = true)
 
@@ -2459,18 +2372,8 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
 
             destination.parent.createDirectories()
             val emojiInfo = WeServiceApi.getEmojiInfoByMd5(md5)
-            val emojiFileEncryptMgr = classEmojiFileEncryptMgr.reflekt()
-                .firstMethod {
-                    modifiers(Modifiers.STATIC)
-                    parameterCount = 0
-                }
-                .invokeStatic()!!
-            val encryptedBytes = emojiFileEncryptMgr.reflekt()
-                .firstMethod {
-                    parameters(IEmojiInfo::class)
-                    returnType = ByteArray::class
-                }
-                .invoke(emojiInfo) as ByteArray
+            val emojiFileEncryptMgr = emojiFileEncryptMgrGetInstanceMethod.invoke(null)!!
+            val encryptedBytes = emojiFileEncryptMgrDecodeMethod.invoke(emojiFileEncryptMgr, emojiInfo) as ByteArray
             val stickerBytes = if (MMWXGFJNI.isWxGF(encryptedBytes, encryptedBytes.size)) {
                 MMWXGFJNI.nativeWxamToGif(encryptedBytes)
             } else {
@@ -2553,10 +2456,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         )
     }
 
-    /**
-     * 根据 md5 解密贴纸, WXGF 转 GIF，标准图片保持原格式并保存到 Download/WeKit/。
-     * @return 保存后的文件路径, 失败返回 null
-     */
     fun saveStickerByMd5(md5: String, fileName: String? = null): String? {
         val temporary = KnownPaths.downloads / ".sticker-${UUID.randomUUID()}.media"
         return try {
@@ -2565,7 +2464,7 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
             val baseName = fileName?.substringBeforeLast('.', fileName)
                 ?: "sticker_${System.currentTimeMillis()}"
             val destination = KnownPaths.downloads /
-                    "$baseName.${extensionForImageMime(mimeType)}"
+                "$baseName.${extensionForImageMime(mimeType)}"
             decoded.moveReplacing(destination)
             destination.absolutePathString()
         } catch (error: Exception) {
@@ -2576,10 +2475,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /**
-     * 根据 msgSvrId 解密贴纸并以合适图片格式保存到 Download/WeKit/。
-     * @return 保存后的文件路径, 失败返回 null
-     */
     fun cacheAndSaveSticker(msgSvrId: Long): String? {
         val md5 = queryImgPathByMsgSvrId(msgSvrId) ?: run {
             WeLogger.e(TAG, "cacheAndSaveSticker: no imgPath for msgSvrId=$msgSvrId")
@@ -2588,10 +2483,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         return saveStickerByMd5(md5)
     }
 
-    /**
-     * 根据加密路径解码语音 (silk → mp3) 并保存到 Download/WeKit/。
-     * @return 保存后的 mp3 文件路径, 失败返回 null
-     */
     fun saveVoiceByEncPath(encPath: String): String? {
         return try {
             val silkOriginalPath = getVoiceFullPath(encPath).asPath
@@ -2612,10 +2503,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /**
-     * 根据 msgSvrId 解码语音 (silk → mp3) 并保存到 Download/WeKit/。
-     * @return 保存后的 mp3 文件路径, 失败返回 null
-     */
     fun cacheAndSaveVoice(msgSvrId: Long): String? {
         val encPath = queryImgPathByMsgSvrId(msgSvrId) ?: run {
             WeLogger.e(TAG, "cacheAndSaveVoice: no imgPath for msgSvrId=$msgSvrId")
@@ -2624,14 +2511,10 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         return saveVoiceByEncPath(encPath)
     }
 
-    // ---- 文件缓存/下载 ----
-
     private data class AppAttachInfo(val status: Long, val offset: Long, val totalLen: Long, val fileFullPath: String?) {
-        // 与微信 d.n0() + status==199 一致: 文件已完整落地
         val isComplete get() = status == 199L || totalLen > 0 && offset == totalLen
     }
 
-    /** 从 appattach 表按 (msgInfoId, msgInfoTalker) 读取文件附件的下载状态与本地路径。 */
     private fun queryAppAttach(msgId: Long, talker: String): AppAttachInfo? {
         val rows = WeDatabaseApi.rawQuery(
             "SELECT status, offset, totalLen, fileFullPath FROM appattach WHERE msgInfoId=? AND msgInfoTalker=?",
@@ -2643,10 +2526,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /**
-     * 触发微信内部下载 (相当于点击文件气泡"下载"): 解析 appmsg XML、创建 appattach 行、向 CDN 发起下载任务。
-     * 通过复用微信自己的 autoDownloadFile Runnable 完成。
-     */
     private fun triggerFileDownload(msgInfoInstance: Any): Boolean {
         return try {
             val runnable = classAppAttachAutoDownload.clazz.createInstance(msgInfoInstance, isPublic = false)
@@ -2670,28 +2549,15 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         return null
     }
 
-    /**
-     * 缓存文件 (直接使用已有的 msgInfo 实例)。
-     *
-     * 优先走此重载: 聊天里长按弹出的菜单已经持有微信正在渲染的、字段完整的 msgInfo 实例,
-     * 直接复用即可, 无需按 msgSvrId 重新查库重建 —— 重建出的实例可能字段缺失或压根查不到行,
-     * 导致微信内部 [op0.q.u]/parse msg 返回 null 后被解引用而抛 NPE。
-     *
-     * 缓存与下载分离 —— 此方法只负责把文件缓存到微信内部, 不拷贝到 Download/WeKit/。
-     * @return 缓存后文件在微信内部的绝对路径, 失败返回 null
-     */
     fun cacheFile(msgInfoInstance: Any): String? {
         return try {
             val mi = MessageInfo(msgInfoInstance)
             val talker = mi.talker
 
-            // 已缓存则直接返回
             queryAppAttach(mi.id, talker)?.let { info ->
                 if (info.isComplete && !info.fileFullPath.isNullOrEmpty()) return info.fileFullPath
             }
 
-            // 内容为空时微信的下载逻辑会解析 appmsg XML 失败并对 null 解引用抛 NPE,
-            // 在此提前拦截, 给出可读的错误而不是把崩溃丢进微信内部。
             if (mi.content.isBlank()) {
                 WeLogger.e(TAG, "cacheFile: msgInfo content is empty (msgSvrId=${mi.serverId}), cannot trigger download")
                 return null
@@ -2705,14 +2571,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /**
-     * 缓存文件 (按 msgSvrId 重新查库重建 msgInfo 实例)。
-     *
-     * 仅供无法拿到现成 msgInfo 实例的调用方 (如远程 API / WeAgent) 使用;
-     * 能拿到实例时请改用 [cacheFile] 的实例重载。
-     * @param talker 会话 username; 传 null 时自动从 message 表反查 (仅覆盖 C2C/群聊)。
-     * @return 缓存后文件在微信内部的绝对路径, 失败返回 null
-     */
     fun cacheFile(msgSvrId: Long, talker: String? = null): String? {
         return try {
             val msgInfoInstance = getMsgInfoInstanceByMsgSvrId(msgSvrId, talker)
@@ -2723,10 +2581,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /**
-     * 下载文件 (直接使用已有的 msgInfo 实例): 先确保文件已缓存到微信内部, 再拷贝到 Download/WeKit/。
-     * @return 拷贝到 Download/WeKit/ 后的绝对路径, 失败返回 null
-     */
     fun downloadFile(msgInfoInstance: Any): String? {
         return try {
             val cachedPath = cacheFile(msgInfoInstance) ?: run {
@@ -2745,12 +2599,6 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
         }
     }
 
-    /**
-     * 下载文件 (按 msgSvrId 重新查库重建 msgInfo 实例)。
-     * 能拿到实例时请改用 [downloadFile] 的实例重载。
-     * @param talker 会话 username; 传 null 时自动从 message 表反查 (仅覆盖 C2C/群聊)。
-     * @return 拷贝到 Download/WeKit/ 后的绝对路径, 失败返回 null
-     */
     fun downloadFile(msgSvrId: Long, talker: String? = null): String? {
         return try {
             val msgInfoInstance = getMsgInfoInstanceByMsgSvrId(msgSvrId, talker)
@@ -2762,11 +2610,11 @@ fun sendVideo(toUser: String, videoPath: String): Boolean {
     }
 
     fun setReferringMessage(chatFooter: ChatFooter, msgInfoInstance: Any) {
-        val quoteMethod = chatFooter.reflekt()
+        val quoteMethod = cachedFooterQuoteMethod ?: chatFooter.reflekt()
             .firstMethod {
                 parameters { args -> args[0] == classMsgInfo.clazz }
                 returnType = Boolean::class
-            }.self
+            }.self.also { cachedFooterQuoteMethod = it }
         if (quoteMethod.parameterCount == 1) quoteMethod.invoke(chatFooter, msgInfoInstance)
         else quoteMethod.invoke(chatFooter, msgInfoInstance, null)
     }

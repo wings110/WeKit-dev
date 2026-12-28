@@ -9,6 +9,8 @@ import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.core.SwitchFeature
 import dev.ujhhgtg.wekit.utils.reflection.int
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
 object RemoveCustomStickersLimit : SwitchFeature(), IResolveDex {
@@ -82,6 +84,7 @@ object RemoveCustomStickersLimit : SwitchFeature(), IResolveDex {
         }
     }
 
+    // WeChat 8.0.82: j5.sk(Context, String, String, int, boolean) (reduced from 6 to 5 params)
     private val methodConditionallyShowDialog by dexMethod {
         matcher {
             declaredClass {
@@ -93,17 +96,42 @@ object RemoveCustomStickersLimit : SwitchFeature(), IResolveDex {
                 "java.lang.String",
                 "java.lang.String",
                 "int",
-                "int",
                 "boolean",
             )
             usingNumbers(1000000)
         }
     }
 
+    // 懒缓存反射字段与方法，避免高频回调重复扫描类结构与分配对象
+    private val cgiBackIntFields: List<Field> by lazy {
+        classCgiBack.clazz.declaredFields.filter { field ->
+            field.type == Int::class.javaPrimitiveType && !Modifier.isStatic(field.modifiers)
+        }.onEach { it.isAccessible = true }
+    }
+
+    @Volatile
+    private var cachedPutBooleanMethod: Method? = null
+
+    private fun clearCgiBackError(target: Any) {
+        val fields = cgiBackIntFields
+        for (i in fields.indices) {
+            val field = fields[i]
+            if (field.getInt(target) == -434) {
+                field.setInt(target, 0)
+            }
+        }
+    }
+
     private fun putCustomFullFalseInMmkv() {
-        runCatching {
-            val mmkv = methodGetMmkv.method.invoke(null, "emoji_stg", 2, null)
-            mmkv.reflekt().invokeMethod("putBoolean", "custom_full", false)
+        try {
+            val mmkv = methodGetMmkv.method.invoke(null, "emoji_stg", 2, null) ?: return
+            val putBoolean = cachedPutBooleanMethod ?: mmkv.javaClass.getMethod(
+                "putBoolean",
+                String::class.java,
+                Boolean::class.javaPrimitiveType,
+            ).also { cachedPutBooleanMethod = it }
+            putBoolean.invoke(mmkv, "custom_full", java.lang.Boolean.FALSE)
+        } catch (_: Throwable) {
         }
     }
 
@@ -122,26 +150,12 @@ object RemoveCustomStickersLimit : SwitchFeature(), IResolveDex {
 
         methodCreateCgiBack.hookAfter {
             val res = result ?: return@hookAfter
-            @Suppress("UNCHECKED_CAST")
-            (classCgiBack.clazz as Class<Any>).reflekt().fields {
-                type = int
-            }.forEach {
-                if (it.get(res) == -434) {
-                    it.set(res, 0)
-                }
-            }
+            clearCgiBackError(res)
         }
 
         methodAddEmojiOnSceneEnd.hookBefore {
             val resp = args[0] ?: return@hookBefore
-            @Suppress("UNCHECKED_CAST")
-            (classCgiBack.clazz as Class<Any>).reflekt().fields {
-                type = int
-            }.forEach {
-                if (it.get(resp) == -434) {
-                    it.set(resp, 0)
-                }
-            }
+            clearCgiBackError(resp)
         }
 
         methodNetSceneBackupEmojiOperateOnGYNetEnd.hookBefore {
@@ -151,17 +165,20 @@ object RemoveCustomStickersLimit : SwitchFeature(), IResolveDex {
             }
         }
 
+        val mmkvSyncBefore: dev.ujhhgtg.wekit.utils.HookParam.() -> Unit = {
+            putCustomFullFalseInMmkv()
+        }
+        val mmkvSyncAfter: dev.ujhhgtg.wekit.utils.HookParam.() -> Unit = {
+            putCustomFullFalseInMmkv()
+        }
+
         listOf(
             methodComputeEmojiStorageState,
             methodChattingUiEmoji,
-            methodConditionallyShowDialog
+            methodConditionallyShowDialog,
         ).forEach {
-            it.hookBefore {
-                putCustomFullFalseInMmkv()
-            }
-            it.hookAfter {
-                putCustomFullFalseInMmkv()
-            }
+            it.hookBefore(mmkvSyncBefore)
+            it.hookAfter(mmkvSyncAfter)
         }
     }
 }

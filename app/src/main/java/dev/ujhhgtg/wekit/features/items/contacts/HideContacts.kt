@@ -899,20 +899,21 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
         }
     }
 
-    /**
-     * `mp5.q2.qa(Context, int, is4.r, long, long, String username, ArrayList, boolean)` — the
-     * banner/notification/ringtone dispatcher. q2 declares exactly one 8-parameter method, so the
-     * class anchor plus the parameter count is unambiguous.
-     */
-    val methodVoipMpLaunchBanner by dexMethod {
-        matcher {
-            declaredClass {
-                usingEqStrings("MicroMsg.VoIPMP.Launcher", "closeReceiverBanner")
-            }
-            paramCount = 8
-            returnType("void")
-        }
-    }
+  /**
+   * `a46.u3.Jd(Context, int, c0, long, long, String username, ArrayList, boolean, String)` — the
+   * banner/notification/ringtone dispatcher (9 parameters on WeChat 8.0.82; previously 8).
+   * The `username` parameter remains at index 5 (`args[5]`).
+   */
+  val methodVoipMpLaunchBanner by dexMethod {
+      matcher {
+          declaredClass {
+              usingEqStrings("MicroMsg.VoIPMP.Launcher", "closeReceiverBanner")
+          }
+          paramCount = 9
+          returnType("void")
+      }
+  }
+
 
     /** `mp5.q2.Qa()` — "rejectByShortCut", the entry WeChat's own quick-reject uses. */
     val methodVoipMpReject by dexMethod(allowFailure = true) {
