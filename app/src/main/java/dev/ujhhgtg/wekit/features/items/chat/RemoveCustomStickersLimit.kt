@@ -177,8 +177,8 @@ object RemoveCustomStickersLimit : SwitchFeature(), IResolveDex {
             methodChattingUiEmoji,
             methodConditionallyShowDialog,
         ).forEach {
-            it.hookBefore(mmkvSyncBefore)
-            it.hookAfter(mmkvSyncAfter)
+            it.hookBefore(action = mmkvSyncBefore)
+            it.hookAfter(action = mmkvSyncAfter)
         }
     }
 }
