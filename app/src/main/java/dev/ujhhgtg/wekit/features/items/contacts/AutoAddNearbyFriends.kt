@@ -38,6 +38,7 @@ object AutoAddNearbyFriends : ClickableFeature(), IResolveDex {
             name = "onMMMenuItemSelected"
             paramCount = 2
             paramTypes("android.view.MenuItem", "int")
+            usingStrings("k_say_hi_type")
         }
     }
 
