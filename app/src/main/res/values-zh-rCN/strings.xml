@@ -11,6 +11,11 @@
     <string name="dialog_cancel">取消</string>
     <string name="dialog_confirm">确定</string>
     <string name="dialog_close">关闭</string>
+    <string name="chat_message_time_bold">时间文字加粗</string>
+    <string name="chat_message_time_bold_summary">开启后加粗显示增强后的消息时间文字</string>
+    <string name="chat_message_time_bg_color_light">背景颜色（浅色模式）</string>
+    <string name="chat_message_time_bg_color_dark">背景颜色（深色模式）</string>
+    <string name="chat_message_time_bg_alpha">背景不透明度（0-100%）</string>
     <string name="accessibility_overflow_menu">更多选项</string>
     <string name="module_app_sticker_import_invalid_caller">只允许从微信内的 WeKit 面板启动此操作</string>
     <string name="manager_launch_opening_title">正在打开框架管理器…</string>
