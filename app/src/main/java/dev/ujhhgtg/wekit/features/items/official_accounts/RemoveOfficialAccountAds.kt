@@ -23,10 +23,10 @@ object RemoveOfficialAccountAds : SwitchFeature(), IWePacketInterceptor {
     private const val TAG = "RemoveOfficialAccountAds"
 
     /** 抓包模式：额外 dump 抓到的广告（过滤之前）。不影响过滤本身，过滤始终执行。 */
-    private const val CAPTURE_MODE = false
+    private const val CAPTURE_MODE = true
 
     /** 诊断模式：打印每个经过管线的 uri+cgiId（不含内容）。 */
-    private const val DIAG_ALL_URIS = false
+    private const val DIAG_ALL_URIS = true
 
     /** item 内承载广告子消息的字段号（静态分析确认，仅适用于 SingleAppMsgItem 类 schema）。 */
     private const val AD_INFO_FIELD = 6
