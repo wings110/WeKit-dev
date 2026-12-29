@@ -122,6 +122,15 @@ object MessageTimeEnhancements : ClickableFeature(),
     @Volatile private var compiledTokens: List<FormatToken> = emptyList()
     @Volatile private var configInitialized: Boolean = false
 
+    // 复用共享的背景 Drawable 实例（仅在颜色或屏幕密度变化时重建）
+    @Volatile private var cachedBgLightDrawable: TimeBgDrawable? = null
+    @Volatile private var cachedBgDarkDrawable: TimeBgDrawable? = null
+
+    // 主线程渲染复用的 StringBuilder，消除高频滑动下的临时对象分配
+    private val reusableSb = object : ThreadLocal<StringBuilder>() {
+        override fun initialValue(): StringBuilder = StringBuilder(48)
+    }
+
     private val timeTvFieldCache = ConcurrentHashMap<Class<*>, Field>()
     private val noTimeTvFieldClasses = ConcurrentHashMap.newKeySet<Class<*>>()
 
@@ -187,6 +196,8 @@ object MessageTimeEnhancements : ClickableFeature(),
         cachedBgColorDarkInt = applyAlpha(parseColorSafe(bgColorDark, Color.rgb(0x1A, 0x1A, 0x1A)), alphaInt)
         cachedColorLightInt = parseColorSafe(textColorLight, Color.GRAY)
         cachedColorDarkInt = parseColorSafe(textColorDark, Color.GRAY)
+        cachedBgLightDrawable = null
+        cachedBgDarkDrawable = null
         configInitialized = true
     }
 
@@ -243,6 +254,8 @@ object MessageTimeEnhancements : ClickableFeature(),
             cachedBgVerticalPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, metrics).toInt()
             cachedHorizontalBgPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 5f, metrics).toInt()
             cachedBgCornerRadiusPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 3f, metrics)
+            cachedBgLightDrawable = null
+            cachedBgDarkDrawable = null
             cachedDensity = d
         }
         val sd = metrics.scaledDensity
@@ -250,6 +263,16 @@ object MessageTimeEnhancements : ClickableFeature(),
             cachedTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, textSizeSp.toFloat(), metrics)
             cachedScaledDensity = sd
             cachedTextSizeSpForPx = textSizeSp
+        }
+    }
+
+    private fun getOrCreateBgDrawable(darkMode: Boolean): TimeBgDrawable {
+        return if (darkMode) {
+            cachedBgDarkDrawable ?: TimeBgDrawable(cachedBgColorDarkInt, cachedBgCornerRadiusPx)
+                .also { cachedBgDarkDrawable = it }
+        } else {
+            cachedBgLightDrawable ?: TimeBgDrawable(cachedBgColorLightInt, cachedBgCornerRadiusPx)
+                .also { cachedBgLightDrawable = it }
         }
     }
 
@@ -322,7 +345,7 @@ object MessageTimeEnhancements : ClickableFeature(),
             if (only is FormatToken.Literal) return only.text
         }
 
-        val sb = StringBuilder(48)
+        val sb = reusableSb.get()!!.apply { setLength(0) }
         for (i in tokens.indices) {
             when (val token = tokens[i]) {
                 is FormatToken.Literal -> sb.append(token.text)
@@ -358,33 +381,28 @@ object MessageTimeEnhancements : ClickableFeature(),
         val currentAppliedColor = time.getTag(MSG_TIME_BG_COLOR_TAG) as? Int
 
         if (showBg) {
-            if (currentAppliedColor == desiredColor && currentBg is TimeBgDrawable) {
-                val hp = cachedHorizontalBgPaddingPx
-                val vp = cachedBgVerticalPaddingPx
-                if (time.paddingLeft != hp || time.paddingRight != hp || time.paddingTop != vp || time.paddingBottom != vp) {
-                    time.setPadding(hp, vp, hp, vp)
-                }
-                return
-            }
-        } else if (currentAppliedColor == null && currentBg !is TimeBgDrawable) {
-            return
-        }
-
-        if (time.getTag(MSG_TIME_ORIGINAL_BG_TAG) == null && currentBg !is TimeBgDrawable) {
-            time.setTag(MSG_TIME_ORIGINAL_BG_TAG, currentBg ?: Unit)
-        }
-
-        if (showBg) {
-            time.background = TimeBgDrawable(desiredColor, cachedBgCornerRadiusPx)
             val hp = cachedHorizontalBgPaddingPx
             val vp = cachedBgVerticalPaddingPx
-            time.setPadding(hp, vp, hp, vp)
-            time.setTag(MSG_TIME_BG_COLOR_TAG, desiredColor)
+            if (currentAppliedColor != desiredColor || currentBg !is TimeBgDrawable) {
+                if (time.getTag(MSG_TIME_ORIGINAL_BG_TAG) == null && currentBg !is TimeBgDrawable) {
+                    time.setTag(MSG_TIME_ORIGINAL_BG_TAG, currentBg ?: Unit)
+                }
+                time.background = getOrCreateBgDrawable(darkMode)
+                time.setTag(MSG_TIME_BG_COLOR_TAG, desiredColor)
+            }
+            if (time.paddingLeft != hp || time.paddingRight != hp || time.paddingTop != vp || time.paddingBottom != vp) {
+                time.setPadding(hp, vp, hp, vp)
+            }
         } else {
-            val orig = time.getTag(MSG_TIME_ORIGINAL_BG_TAG)
-            time.background = if (orig is Drawable) orig else null
-            time.setPadding(0, cachedVerticalPaddingPx, 0, cachedVerticalPaddingPx)
-            time.setTag(MSG_TIME_BG_COLOR_TAG, null)
+            val vp = cachedVerticalPaddingPx
+            if (currentAppliedColor != null || currentBg is TimeBgDrawable) {
+                val orig = time.getTag(MSG_TIME_ORIGINAL_BG_TAG)
+                time.background = if (orig is Drawable) orig else null
+                time.setTag(MSG_TIME_BG_COLOR_TAG, null)
+                time.setPadding(0, vp, 0, vp)
+            } else if (time.paddingTop != vp || time.paddingBottom != vp) {
+                time.setPadding(time.paddingLeft, vp, time.paddingRight, vp)
+            }
         }
     }
 
@@ -441,15 +459,9 @@ object MessageTimeEnhancements : ClickableFeature(),
             time.setTextSize(TypedValue.COMPLEX_UNIT_PX, cachedTextSizePx)
         }
 
-        val edgeMarginPx = cachedEdgeMarginPx
-        val verticalPaddingPx = cachedVerticalPaddingPx
-
-        if (!cachedShowBackground && (time.paddingTop != verticalPaddingPx || time.paddingBottom != verticalPaddingPx)) {
-            time.setPadding(time.paddingLeft, verticalPaddingPx, time.paddingRight, verticalPaddingPx)
-        }
-
         applyTimeBackground(time, darkMode, cachedShowBackground)
 
+        val edgeMarginPx = cachedEdgeMarginPx
         val lp = time.layoutParams as? RelativeLayout.LayoutParams
         if (lp != null) {
             val targetMode = when {
