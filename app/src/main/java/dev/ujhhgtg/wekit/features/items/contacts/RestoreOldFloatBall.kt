@@ -131,130 +131,136 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
-    private var cachedGetCanSlide: Method? = null
-    private var cachedSetCanSlide: Method? = null
+    // 运行期零查找缓存（全部在 onEnable 阶段初始化）
+    private var panelField: Field? = null
+    private var dotsViewField: Field? = null
+    private var showPanelMethod: Method? = null
+    private var isInPanelMethod: Method? = null
+    private var hasCardsMethod: Method? = null
+    private var getCanSlideMethod: Method? = null
+    private var setCanSlideMethod: Method? = null
+
     private var lastBoundViewRef: WeakReference<ImageView>? = null
     private var lastBoundUicRef: WeakReference<Any>? = null
 
+    // 单例点击监听器，避免重复创建匿名对象
+    private val dotsClickListener = View.OnClickListener {
+        val target = lastBoundUicRef?.get() ?: return@OnClickListener
+        val showMethod = showPanelMethod ?: return@OnClickListener
+        try {
+            showMethod.invoke(target, java.lang.Boolean.TRUE, 1)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private val syncCallback = object : HookCallback() {
+        override fun afterHookedMethod(param: HookParam) {
+            val uic = param.thisObject ?: return
+            syncSlideAndDots(uic)
+        }
+    }
+
+    private fun syncSlideAndDots(uic: Any) {
+        try {
+            val panelObj = panelField?.get(uic) ?: return
+            val inPanel = isInPanelMethod?.invoke(uic) == java.lang.Boolean.TRUE
+            val hasCardsNow = !inPanel && hasCardsMethod?.invoke(uic) == java.lang.Boolean.TRUE
+
+            // 只要在面板内，或者主页有浮窗卡片，就允许右滑打开磨砂玻璃卡片页
+            val allowSlide = inPanel || hasCardsNow
+            val getCanSlide = getCanSlideMethod
+            val setCanSlide = setCanSlideMethod
+            if (getCanSlide != null && setCanSlide != null) {
+                val currentCanSlide = getCanSlide.invoke(panelObj) == java.lang.Boolean.TRUE
+                if (currentCanSlide != allowSlide) {
+                    setCanSlide.invoke(
+                        panelObj,
+                        if (allowSlide) java.lang.Boolean.TRUE else java.lang.Boolean.FALSE
+                    )
+                }
+            }
+
+            val dotsView = dotsViewField?.get(uic) as? ImageView ?: return
+            val shouldShow = !inPanel && hasCardsNow
+            if (Looper.myLooper() === Looper.getMainLooper()) {
+                applyDotsUi(dotsView, uic, shouldShow)
+            } else {
+                dotsView.post { applyDotsUi(dotsView, uic, shouldShow) }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun applyDotsUi(dotsView: ImageView, uic: Any, shouldShow: Boolean) {
+        if (shouldShow) {
+            if (dotsView.visibility != View.VISIBLE) dotsView.visibility = View.VISIBLE
+            if (dotsView.alpha != 1.0f) dotsView.alpha = 1.0f
+            if (lastBoundViewRef?.get() !== dotsView || lastBoundUicRef?.get() !== uic) {
+                lastBoundViewRef = WeakReference(dotsView)
+                lastBoundUicRef = WeakReference(uic)
+                dotsView.setOnClickListener(dotsClickListener)
+            }
+        } else {
+            if (dotsView.alpha != 0.0f) dotsView.alpha = 0.0f
+            if (dotsView.isClickable) {
+                dotsView.isClickable = false
+                dotsView.setOnClickListener(null)
+                lastBoundViewRef = null
+                lastBoundUicRef = null
+            }
+        }
+    }
+
     override fun onEnable() {
         // 1. 主进程与小程序子进程均需要的开关 Hook
-        runCatching {
+        try {
             registerUnhook(methodFloatBallNewStyle.method.hookDirectly(returnFalseCallback))
             registerUnhook(methodMultiFloatBallMode.method.hookDirectly(returnFalseCallback))
             registerUnhook(methodMultiFloatBallModeNonMain.method.hookDirectly(returnFalseCallback))
             registerUnhook(methodMultiTaskStarMigration.method.hookDirectly(returnFalseCallback))
             registerUnhook(methodMultiTaskServiceHk.method.hookDirectly(returnFalseCallback))
             WeLogger.i(TAG, "Hooked float ball switch methods -> false")
-        }.onFailure {
-            WeLogger.w(TAG, "Failed to hook float ball switch methods", it)
+        } catch (e: Throwable) {
+            WeLogger.w(TAG, "Failed to hook float ball switch methods", e)
         }
 
         // 2. 以下仅微信主进程存在
         if (!TargetProcesses.isInMain) return
 
         try {
-            val showPanelMethod = methodMultiTaskUicShowPanel.method
+            val showMethod = methodMultiTaskUicShowPanel.method
             val enableSlideMethod = methodMultiTaskUicEnableSlide.method
-            val isInPanelMethod = methodMultiTaskUicIsInPanel.method
-            val hasCardsMethod = runCatching { methodMultiTaskUicHasCards.method }.getOrNull()
-            val uicClass = showPanelMethod.declaringClass
+            val inPanelMethod = methodMultiTaskUicIsInPanel.method
+            val cardsMethod = try {
+                methodMultiTaskUicHasCards.method
+            } catch (_: Throwable) {
+                null
+            }
+            val uicClass = showMethod.declaringClass
 
-            // 按类型动态定位字段，彻底消除硬编码短字段名 d/g/h/p/q/y
-            val panelField: Field = uicClass.declaredFields.firstOrNull { field ->
+            // 按类型动态定位字段，零硬编码短字段名
+            val foundPanelField = uicClass.declaredFields.firstOrNull { field ->
                 field.type.methods.any { it.name == "setCanSlide" && it.parameterTypes.size == 1 }
             }?.apply { isAccessible = true }
                 ?: error("panelField (with setCanSlide) not found in $CLASS_MULTITASK_UIC")
 
-            val dotsViewField: Field = uicClass.declaredFields.firstOrNull {
+            val foundDotsField = uicClass.declaredFields.firstOrNull {
                 it.type == ImageView::class.java
             }?.apply { isAccessible = true }
                 ?: error("dotsViewField (ImageView) not found in $CLASS_MULTITASK_UIC")
 
+            val panelType = foundPanelField.type
+            getCanSlideMethod = panelType.getMethod("getCanSlide")
+            setCanSlideMethod = panelType.getMethod("setCanSlide", Boolean::class.javaPrimitiveType)
+            panelField = foundPanelField
+            dotsViewField = foundDotsField
+            showPanelMethod = showMethod
+            isInPanelMethod = inPanelMethod
+            hasCardsMethod = cardsMethod
+
             val onResumeMethod = uicClass.getDeclaredMethod("onResume")
-
-            val syncEntryDots: (Any, Boolean, Boolean) -> Unit = { uic, inPanel, hasCardsNow ->
-                val dotsView = dotsViewField.get(uic) as? ImageView
-                if (dotsView != null) {
-                    val shouldShow = !inPanel && hasCardsNow
-                    val applyUi = {
-                        if (shouldShow) {
-                            if (dotsView.visibility != View.VISIBLE) dotsView.visibility = View.VISIBLE
-                            if (dotsView.alpha != 1.0f) dotsView.alpha = 1.0f
-
-                            if (lastBoundViewRef?.get() !== dotsView || lastBoundUicRef?.get() !== uic) {
-                                lastBoundViewRef = WeakReference(dotsView)
-                                val uicRef = WeakReference(uic)
-                                lastBoundUicRef = uicRef
-                                dotsView.setOnClickListener {
-                                    val target = uicRef.get() ?: return@setOnClickListener
-                                    runCatching {
-                                        showPanelMethod.invoke(target, java.lang.Boolean.TRUE, 1)
-                                    }
-                                }
-                            }
-                        } else {
-                            if (dotsView.alpha != 0.0f) dotsView.alpha = 0.0f
-                            if (dotsView.isClickable) {
-                                dotsView.isClickable = false
-                                dotsView.setOnClickListener(null)
-                                lastBoundViewRef = null
-                                lastBoundUicRef = null
-                            }
-                        }
-                    }
-
-                    if (Looper.myLooper() === Looper.getMainLooper()) {
-                        applyUi()
-                    } else {
-                        dotsView.post(applyUi)
-                    }
-                }
-            }
-
-            registerUnhook(enableSlideMethod.hookDirectly(object : HookCallback() {
-                override fun afterHookedMethod(param: HookParam) {
-                    val uic = param.thisObject ?: return
-                    runCatching {
-                        val panelObj = panelField.get(uic) ?: return
-                        val inPanel = isInPanelMethod.invoke(uic) == java.lang.Boolean.TRUE
-                        val hasCardsNow = if (inPanel) {
-                            false
-                        } else {
-                            (hasCardsMethod?.invoke(uic) as? Boolean) == true
-                        }
-
-                        val allowSlide = inPanel || (hasCardsNow && (param.args.getOrNull(0) as? Boolean ?: true))
-                        val panelClass = panelObj.javaClass
-                        val getCanSlide = cachedGetCanSlide ?: panelClass.getMethod("getCanSlide")
-                            .also { cachedGetCanSlide = it }
-                        val currentCanSlide = getCanSlide.invoke(panelObj) == java.lang.Boolean.TRUE
-                        if (currentCanSlide != allowSlide) {
-                            val setCanSlide = cachedSetCanSlide ?: panelClass.getMethod(
-                                "setCanSlide",
-                                Boolean::class.javaPrimitiveType,
-                            ).also { cachedSetCanSlide = it }
-                            setCanSlide.invoke(panelObj, if (allowSlide) java.lang.Boolean.TRUE else java.lang.Boolean.FALSE)
-                        }
-
-                        syncEntryDots(uic, inPanel, hasCardsNow)
-                    }
-                }
-            }))
-
-            registerUnhook(onResumeMethod.hookDirectly(object : HookCallback() {
-                override fun afterHookedMethod(param: HookParam) {
-                    val uic = param.thisObject ?: return
-                    runCatching {
-                        val inPanel = isInPanelMethod.invoke(uic) == java.lang.Boolean.TRUE
-                        val hasCardsNow = if (inPanel) {
-                            false
-                        } else {
-                            (hasCardsMethod?.invoke(uic) as? Boolean) == true
-                        }
-                        syncEntryDots(uic, inPanel, hasCardsNow)
-                    }
-                }
-            }))
+            registerUnhook(enableSlideMethod.hookDirectly(syncCallback))
+            registerUnhook(onResumeMethod.hookDirectly(syncCallback))
 
             WeLogger.i(TAG, "Hooked MultiTaskUIC dynamically (main process)")
         } catch (e: Throwable) {
@@ -263,6 +269,13 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     }
 
     override fun onDisable() {
+        panelField = null
+        dotsViewField = null
+        showPanelMethod = null
+        isInPanelMethod = null
+        hasCardsMethod = null
+        getCanSlideMethod = null
+        setCanSlideMethod = null
         lastBoundViewRef = null
         lastBoundUicRef = null
         WeLogger.i(TAG, "Disabled RestoreOldFloatBall (restart WeChat to take effect)")
