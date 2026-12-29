@@ -157,16 +157,18 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
+    // 在 MultiTaskUIC.java 中，a8(boolean) 是唯一调用 eVar.setCanSlide(...) 的地方
     private val enableSlideCallback = object : HookCallback() {
         override fun afterHookedMethod(param: HookParam) {
             val uic = param.thisObject ?: return
             val args = param.args
-            if (args.isEmpty()) return
-            val isHomeTab = args[0] as? Boolean ?: return
-            if (lastIsHomeTab != isHomeTab) {
-                lastIsHomeTab = isHomeTab
+            if (args.isNotEmpty()) {
+                val arg = args[0] as? Boolean
+                if (arg != null && lastIsHomeTab != arg) {
+                    lastIsHomeTab = arg
+                }
             }
-            syncSlideAndDots(uic, isHomeTab)
+            syncSlideAndDots(uic, lastIsHomeTab)
         }
     }
 
@@ -190,6 +192,8 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             val setCanSlide = setCanSlideMethod
             if (getCanSlide != null && setCanSlide != null) {
                 val currentCanSlide = getCanSlide.invoke(panelObj) == java.lang.Boolean.TRUE
+                // 临时诊断日志：若确认首次主页仍无法右滑，查看 isHome / hasCards / allow / prevCanSlide 即可定案；验证完成后可删除
+                WeLogger.i(TAG, "sync: isHome=$isHomeTab inPanel=$inPanel hasCards=$hasCardsNow allow=$allowSlide prevCanSlide=$currentCanSlide")
                 if (currentCanSlide != allowSlide) {
                     setCanSlide.invoke(
                         panelObj,
