@@ -2,6 +2,8 @@ package dev.ujhhgtg.wekit.features.items.chat
 
 import android.annotation.SuppressLint
 import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.util.TypedValue
@@ -65,10 +67,20 @@ const val READ_RECEIPTS_BINDING_GENERATION_TAG = 0x7E000011
 const val READ_RECEIPTS_COUNT_TAG = 0x7E000012
 const val READ_RECEIPTS_NATIVE_TEXT_TAG = 0x7E000013
 private const val MSG_TIME_LAYOUT_STATE_TAG = 0x7E000014
+private const val MSG_TIME_ORIGINAL_BG_TAG = 0x7E000015
+private const val MSG_TIME_BG_STATE_TAG = 0x7E000016
 
 private const val LAYOUT_MODE_CENTER = 1
 private const val LAYOUT_MODE_END = 2
 private const val LAYOUT_MODE_START = 3
+
+private const val BG_STATE_NONE = 0
+private const val BG_STATE_LIGHT = 1
+private const val BG_STATE_DARK = 2
+
+// 浅色/深色模式下的方正微圆角半透明背景色（贴近 7289.jpg 视觉）
+private val BG_COLOR_LIGHT = Color.argb(0xB8, 0xFF, 0xFF, 0xFF)
+private val BG_COLOR_DARK = Color.argb(0x73, 0x1A, 0x1A, 0x1A)
 
 data class ReadReceiptCountState(val count: Int?)
 
@@ -94,6 +106,7 @@ object MessageTimeEnhancements : ClickableFeature(),
     private var displayFormat by prefOption("msg_time_display_format", $$"$time | $type")
     private var isAlwaysCentered by prefOption("msg_time_always_centered", false)
     private var isAlwaysVisible by prefOption("msg_time_always_visible", false)
+    private var isShowBackground by prefOption("msg_time_show_background", false)
     private var textColorLight by prefOption("msg_time_color_light", "gray")
     private var textColorDark by prefOption("msg_time_color_dark", "gray")
 
@@ -103,6 +116,7 @@ object MessageTimeEnhancements : ClickableFeature(),
     @Volatile private var cachedDisplayFormat: String = $$"$time | $type"
     @Volatile private var cachedAlwaysCentered: Boolean = false
     @Volatile private var cachedAlwaysVisible: Boolean = false
+    @Volatile private var cachedShowBackground: Boolean = false
     @Volatile private var cachedColorLightInt: Int = Color.GRAY
     @Volatile private var cachedColorDarkInt: Int = Color.GRAY
     @Volatile private var compiledTokens: List<FormatToken> = emptyList()
@@ -117,6 +131,9 @@ object MessageTimeEnhancements : ClickableFeature(),
     @Volatile private var cachedTextSizeSpForPx = -1
     @Volatile private var cachedEdgeMarginPx = 0
     @Volatile private var cachedVerticalPaddingPx = 0
+    @Volatile private var cachedBgVerticalPaddingPx = 0
+    @Volatile private var cachedHorizontalBgPaddingPx = 0
+    @Volatile private var cachedBgCornerRadiusPx = 0f
     @Volatile private var cachedTextSizePx = 0f
 
     // 按天缓存本地时区的零点时间戳，消除 $relativeTime 每条消息的 java.time 对象分配
@@ -153,6 +170,7 @@ object MessageTimeEnhancements : ClickableFeature(),
         compiledTokens = compileTemplate(fmt)
         cachedAlwaysCentered = isAlwaysCentered
         cachedAlwaysVisible = isAlwaysVisible
+        cachedShowBackground = isShowBackground
         cachedColorLightInt = parseColorSafe(textColorLight)
         cachedColorDarkInt = parseColorSafe(textColorDark)
         configInitialized = true
@@ -205,6 +223,9 @@ object MessageTimeEnhancements : ClickableFeature(),
         if (d != cachedDensity) {
             cachedEdgeMarginPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12f, metrics).toInt()
             cachedVerticalPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2f, metrics).toInt()
+            cachedBgVerticalPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, metrics).toInt()
+            cachedHorizontalBgPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 5f, metrics).toInt()
+            cachedBgCornerRadiusPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 3f, metrics)
             cachedDensity = d
         }
         val sd = metrics.scaledDensity
@@ -314,6 +335,39 @@ object MessageTimeEnhancements : ClickableFeature(),
         return sb.toString()
     }
 
+    private fun applyTimeBackground(time: TextView, darkMode: Boolean, showBg: Boolean) {
+        val desiredState = when {
+            !showBg -> BG_STATE_NONE
+            darkMode -> BG_STATE_DARK
+            else -> BG_STATE_LIGHT
+        }
+        val currentState = (time.getTag(MSG_TIME_BG_STATE_TAG) as? Int) ?: BG_STATE_NONE
+        if (currentState == desiredState) return
+
+        if (time.getTag(MSG_TIME_ORIGINAL_BG_TAG) == null && currentState == BG_STATE_NONE) {
+            time.setTag(MSG_TIME_ORIGINAL_BG_TAG, time.background ?: Unit)
+        }
+
+        if (showBg) {
+            val bg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = cachedBgCornerRadiusPx
+                setColor(if (darkMode) BG_COLOR_DARK else BG_COLOR_LIGHT)
+            }
+            time.background = bg
+            val hp = cachedHorizontalBgPaddingPx
+            val vp = cachedBgVerticalPaddingPx
+            if (time.paddingLeft != hp || time.paddingRight != hp || time.paddingTop != vp || time.paddingBottom != vp) {
+                time.setPadding(hp, vp, hp, vp)
+            }
+        } else {
+            val orig = time.getTag(MSG_TIME_ORIGINAL_BG_TAG)
+            time.background = if (orig is Drawable) orig else null
+            time.setPadding(0, cachedVerticalPaddingPx, 0, cachedVerticalPaddingPx)
+        }
+        time.setTag(MSG_TIME_BG_STATE_TAG, desiredState)
+    }
+
     @SuppressLint("SetTextI18n")
     fun renderMessageTime(
         msgInfo: MessageInfo,
@@ -348,7 +402,8 @@ object MessageTimeEnhancements : ClickableFeature(),
 
         if (!enhancementActive) return
 
-        val parsedColor = if (context.isDarkMode) cachedColorDarkInt else cachedColorLightInt
+        val darkMode = context.isDarkMode
+        val parsedColor = if (darkMode) cachedColorDarkInt else cachedColorLightInt
         if (time.currentTextColor != parsedColor) {
             time.setTextColor(parsedColor)
         }
@@ -364,9 +419,11 @@ object MessageTimeEnhancements : ClickableFeature(),
         val edgeMarginPx = cachedEdgeMarginPx
         val verticalPaddingPx = cachedVerticalPaddingPx
 
-        if (time.paddingTop != verticalPaddingPx || time.paddingBottom != verticalPaddingPx) {
+        if (!cachedShowBackground && (time.paddingTop != verticalPaddingPx || time.paddingBottom != verticalPaddingPx)) {
             time.setPadding(time.paddingLeft, verticalPaddingPx, time.paddingRight, verticalPaddingPx)
         }
+
+        applyTimeBackground(time, darkMode, cachedShowBackground)
 
         val lp = time.layoutParams as? RelativeLayout.LayoutParams
         if (lp != null) {
@@ -485,6 +542,7 @@ object MessageTimeEnhancements : ClickableFeature(),
             var textSizeInputRaw by remember { mutableStateOf(cachedTextSizeSp.toString()) }
             var isAlwaysCenteredInput by remember { mutableStateOf(cachedAlwaysCentered) }
             var isAlwaysVisibleInput by remember { mutableStateOf(cachedAlwaysVisible) }
+            var isShowBackgroundInput by remember { mutableStateOf(cachedShowBackground) }
             var textColorLightInput by remember { mutableStateOf(textColorLight) }
             var textColorDarkInput by remember { mutableStateOf(textColorDark) }
             var isFocused by remember { mutableStateOf(false) }
@@ -593,6 +651,15 @@ object MessageTimeEnhancements : ClickableFeature(),
                                     onCheckedChange = { isAlwaysVisibleInput = it },
                                 )
                             }
+                            item {
+                                SwitchWidget(
+                                    iconPlaceholder = false,
+                                    title = stringResource(R.string.chat_message_time_show_background),
+                                    description = stringResource(R.string.chat_message_time_show_background_summary),
+                                    checked = isShowBackgroundInput,
+                                    onCheckedChange = { isShowBackgroundInput = it },
+                                )
+                            }
                         }
                     }
                 },
@@ -609,6 +676,7 @@ object MessageTimeEnhancements : ClickableFeature(),
                         textSize = textSizeInput
                         isAlwaysCentered = isAlwaysCenteredInput
                         isAlwaysVisible = isAlwaysVisibleInput
+                        isShowBackground = isShowBackgroundInput
                         textColorLight = textColorLightInput
                         textColorDark = textColorDarkInput
                         refreshConfigCache()

@@ -65,6 +65,8 @@
     <string name="module_app_about_version_code">Version code: %1$d</string>
     <string name="module_app_about_authors">Authors: Ujhhgtg@github, cwuom@github</string>
     <string name="contact_filter_all">All</string>
+    <string name="chat_message_time_show_background">Show time background</string>
+    <string name="chat_message_time_show_background_summary">Display a translucent rounded background behind enhanced message time</string>
     <string name="contact_filter_friends">Friends</string>
     <string name="contact_filter_groups">Groups</string>
     <string name="contact_filter_official_accounts">Official accounts</string>

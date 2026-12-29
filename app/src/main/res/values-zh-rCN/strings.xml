@@ -52,6 +52,8 @@
     <string name="module_app_about_version_code">版本号: %1$d</string>
     <string name="module_app_about_authors">作者：Ujhhgtg@github, cwuom@github</string>
     <string name="contact_filter_all">全部</string>
+    <string name="chat_message_time_show_background">显示时间背景</string>
+    <string name="chat_message_time_show_background_summary">开启后为增强后的消息时间显示半透明圆角背景</string>
     <string name="contact_filter_friends">好友</string>
     <string name="contact_filter_groups">群聊</string>
     <string name="contact_filter_official_accounts">公众号</string>
