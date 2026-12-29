@@ -78,9 +78,9 @@ private const val BG_STATE_NONE = 0
 private const val BG_STATE_LIGHT = 1
 private const val BG_STATE_DARK = 2
 
-// 浅色/深色模式下的方正微圆角半透明背景色（贴近 7289.jpg 视觉）
-private val BG_COLOR_LIGHT = Color.argb(0xB8, 0xFF, 0xFF, 0xFF)
-private val BG_COLOR_DARK = Color.argb(0x73, 0x1A, 0x1A, 0x1A)
+// 90% 不透明 (0xE6) 的方正微圆角背景色
+private val BG_COLOR_LIGHT = Color.argb(0xE6, 0xFF, 0xFF, 0xFF)
+private val BG_COLOR_DARK = Color.argb(0xE6, 0x1A, 0x1A, 0x1A)
 
 data class ReadReceiptCountState(val count: Int?)
 
@@ -142,6 +142,14 @@ object MessageTimeEnhancements : ClickableFeature(),
     @Volatile private var cachedYesterdayStartMillis = 0L
     @Volatile private var cachedTomorrowStartMillis = 0L
     @Volatile private var cachedTodayEpochDay = 0L
+
+    private class TimeBgDrawable(color: Int, cornerRadius: Float) : GradientDrawable() {
+        init {
+            shape = RECTANGLE
+            this.cornerRadius = cornerRadius
+            setColor(color)
+        }
+    }
 
     private sealed interface FormatToken {
         class Literal(val text: String) : FormatToken
@@ -341,25 +349,35 @@ object MessageTimeEnhancements : ClickableFeature(),
             darkMode -> BG_STATE_DARK
             else -> BG_STATE_LIGHT
         }
+        val currentBg = time.background
         val currentState = (time.getTag(MSG_TIME_BG_STATE_TAG) as? Int) ?: BG_STATE_NONE
-        if (currentState == desiredState) return
 
-        if (time.getTag(MSG_TIME_ORIGINAL_BG_TAG) == null && currentState == BG_STATE_NONE) {
-            time.setTag(MSG_TIME_ORIGINAL_BG_TAG, time.background ?: Unit)
+        // 既校验 tag 状态，也校验当前实际的 background 是否被微信原生覆盖/清空
+        if (showBg) {
+            if (currentState == desiredState && currentBg is TimeBgDrawable) {
+                val hp = cachedHorizontalBgPaddingPx
+                val vp = cachedBgVerticalPaddingPx
+                if (time.paddingLeft != hp || time.paddingRight != hp || time.paddingTop != vp || time.paddingBottom != vp) {
+                    time.setPadding(hp, vp, hp, vp)
+                }
+                return
+            }
+        } else if (currentState == BG_STATE_NONE && currentBg !is TimeBgDrawable) {
+            return
+        }
+
+        if (time.getTag(MSG_TIME_ORIGINAL_BG_TAG) == null && currentBg !is TimeBgDrawable) {
+            time.setTag(MSG_TIME_ORIGINAL_BG_TAG, currentBg ?: Unit)
         }
 
         if (showBg) {
-            val bg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = cachedBgCornerRadiusPx
-                setColor(if (darkMode) BG_COLOR_DARK else BG_COLOR_LIGHT)
-            }
-            time.background = bg
+            time.background = TimeBgDrawable(
+                if (darkMode) BG_COLOR_DARK else BG_COLOR_LIGHT,
+                cachedBgCornerRadiusPx
+            )
             val hp = cachedHorizontalBgPaddingPx
             val vp = cachedBgVerticalPaddingPx
-            if (time.paddingLeft != hp || time.paddingRight != hp || time.paddingTop != vp || time.paddingBottom != vp) {
-                time.setPadding(hp, vp, hp, vp)
-            }
+            time.setPadding(hp, vp, hp, vp)
         } else {
             val orig = time.getTag(MSG_TIME_ORIGINAL_BG_TAG)
             time.background = if (orig is Drawable) orig else null
