@@ -131,7 +131,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
-    // 运行期零查找缓存（全部在 onEnable 阶段初始化）
+    // 运行期零查找缓存（全部在 onEnable 阶段一次性初始化）
     private var panelField: Field? = null
     private var dotsViewField: Field? = null
     private var showPanelMethod: Method? = null
@@ -142,6 +142,10 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
 
     private var lastBoundViewRef: WeakReference<ImageView>? = null
     private var lastBoundUicRef: WeakReference<Any>? = null
+
+    // 记录最近一次原生 a8(boolean) 的判定结果；启动默认在微信主页 (Tab 0)
+    @Volatile
+    private var lastIsHomeTab: Boolean = true
 
     // 单例点击监听器，避免重复创建匿名对象
     private val dotsClickListener = View.OnClickListener {
@@ -156,8 +160,12 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     private val enableSlideCallback = object : HookCallback() {
         override fun afterHookedMethod(param: HookParam) {
             val uic = param.thisObject ?: return
-            // 直接沿用微信原生 a8(boolean) 的判定结果：false = 非主页，直接交给微信原生锁死右滑
-            val isHomeTab = param.args.getOrNull(0) as? Boolean ?: return
+            val args = param.args
+            if (args.isEmpty()) return
+            val isHomeTab = args[0] as? Boolean ?: return
+            if (lastIsHomeTab != isHomeTab) {
+                lastIsHomeTab = isHomeTab
+            }
             syncSlideAndDots(uic, isHomeTab)
         }
     }
@@ -165,8 +173,8 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     private val onResumeCallback = object : HookCallback() {
         override fun afterHookedMethod(param: HookParam) {
             val uic = param.thisObject ?: return
-            // onResume 时仅同步左上角两个点的状态；canSlide 仅在 Tab 切换或有卡片且面板允许时由原生逻辑控制
-            syncDotsOnly(uic)
+            // 回到主界面（例如小程序最小化）时，用最近一次的 Tab 状态同步 canSlide 和左上角两个点
+            syncSlideAndDots(uic, lastIsHomeTab)
         }
     }
 
@@ -176,7 +184,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             val inPanel = isInPanelMethod?.invoke(uic) == java.lang.Boolean.TRUE
             val hasCardsNow = !inPanel && hasCardsMethod?.invoke(uic) == java.lang.Boolean.TRUE
 
-            // 严格跟随原生 isHomeTab：非主页时强制不允许右滑
+            // 仅在「面板内」或「主页(Tab 0)且存在浮窗卡片」时允许右滑
             val allowSlide = inPanel || (hasCardsNow && isHomeTab)
             val getCanSlide = getCanSlideMethod
             val setCanSlide = setCanSlideMethod
@@ -190,26 +198,14 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
                 }
             }
 
-            syncDotsView(uic, !inPanel && hasCardsNow)
+            val dotsView = dotsViewField?.get(uic) as? ImageView ?: return
+            val shouldShow = !inPanel && hasCardsNow
+            if (Looper.myLooper() === Looper.getMainLooper()) {
+                applyDotsUi(dotsView, uic, shouldShow)
+            } else {
+                dotsView.post { applyDotsUi(dotsView, uic, shouldShow) }
+            }
         } catch (_: Throwable) {
-        }
-    }
-
-    private fun syncDotsOnly(uic: Any) {
-        try {
-            val inPanel = isInPanelMethod?.invoke(uic) == java.lang.Boolean.TRUE
-            val hasCardsNow = !inPanel && hasCardsMethod?.invoke(uic) == java.lang.Boolean.TRUE
-            syncDotsView(uic, !inPanel && hasCardsNow)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun syncDotsView(uic: Any, shouldShow: Boolean) {
-        val dotsView = dotsViewField?.get(uic) as? ImageView ?: return
-        if (Looper.myLooper() === Looper.getMainLooper()) {
-            applyDotsUi(dotsView, uic, shouldShow)
-        } else {
-            dotsView.post { applyDotsUi(dotsView, uic, shouldShow) }
         }
     }
 
@@ -300,6 +296,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         setCanSlideMethod = null
         lastBoundViewRef = null
         lastBoundUicRef = null
+        lastIsHomeTab = true
         WeLogger.i(TAG, "Disabled RestoreOldFloatBall (restart WeChat to take effect)")
     }
 }
