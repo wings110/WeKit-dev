@@ -58,7 +58,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
-    // 2. PluginMultiTask (l2.kk)
+    // 2. PluginMultiTask (l2.Fk / 原 kk) —— 纯特征匹配，零硬编码类名
     private val methodMultiTaskStarMigration by dexMethod {
         matcher {
             declaredClass {
@@ -67,6 +67,11 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             paramCount(0)
             returnType(Boolean::class.javaPrimitiveType!!)
             addInvoke { name = "getBoolean" }
+            addInvoke {
+                paramCount(0)
+                returnType(Boolean::class.javaPrimitiveType!!)
+                addInvoke { name = "getBoolean" }
+            }
         }
     }
 
