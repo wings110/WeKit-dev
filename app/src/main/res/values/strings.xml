@@ -136,6 +136,8 @@
     <string name="color_picker_invalid_argb">Invalid color format (#AARRGGBB)</string>
     <string name="date_time_invalid_format">Invalid time format (%1$s)</string>
     <string name="date_time_choose_time">Choose time</string>
+    <string name="feature_remove_official_account_ads_debug_log_name">Official Account Ads Debug Log</string>
+    <string name="feature_remove_official_account_ads_debug_log_description">Log all request URIs and full JSON dumps for ad debugging (keep off for daily use)</string>
     <string name="nav_home">Home</string>
     <string name="nav_features">Features</string>
     <string name="nav_logs">Logs</string>

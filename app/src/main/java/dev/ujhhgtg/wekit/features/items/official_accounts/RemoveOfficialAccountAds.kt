@@ -11,6 +11,30 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * 公众号去广告调试日志开关（可在 WeKit 设置里实时开关，无需重新编译）。
+ * 控制 CAPTURE_MODE（完整抓包 dump）与 DIAG_ALL_URIS（全部请求 URI 日志）。
+ */
+object RemoveOfficialAccountAdsDebugLog : SwitchFeature() {
+    override val technicalId = "公众号去广告调试日志"
+    override val nameRes = R.string.feature_remove_official_account_ads_debug_log_name
+    override val categoryIds = listOf(FeatureCategoryIds.OFFICIAL_ACCOUNTS)
+    override val descriptionRes = R.string.feature_remove_official_account_ads_debug_log_description
+    override val defaultEnabled: Boolean = false
+
+    @Volatile
+    var enabled: Boolean = false
+        private set
+
+    override fun onEnable() {
+        enabled = true
+    }
+
+    override fun onDisable() {
+        enabled = false
+    }
+}
+
+/**
  * 公众号去广告（单次递归合并优化版）。
  */
 object RemoveOfficialAccountAds : SwitchFeature(), IWePacketInterceptor {
@@ -21,12 +45,6 @@ object RemoveOfficialAccountAds : SwitchFeature(), IWePacketInterceptor {
     override val descriptionRes = R.string.feature_remove_official_account_ads_description
 
     private const val TAG = "RemoveOfficialAccountAds"
-
-    /** 抓包模式：额外 dump 抓到的广告（过滤之前）。不影响过滤本身，过滤始终执行。 */
-    private const val CAPTURE_MODE = true
-
-    /** 诊断模式：打印每个经过管线的 uri+cgiId（不含内容）。 */
-    private const val DIAG_ALL_URIS = true
 
     /** item 内承载广告子消息的字段号（静态分析确认，仅适用于 SingleAppMsgItem 类 schema）。 */
     private const val AD_INFO_FIELD = 6
@@ -70,12 +88,17 @@ object RemoveOfficialAccountAds : SwitchFeature(), IWePacketInterceptor {
     }
 
     override fun onRequest(uri: String, cgiId: Int, reqBytes: ByteArray): ByteArray? {
-        if (DIAG_ALL_URIS) WeLogger.i("$TAG.Diag", "REQ  uri=$uri cgiId=$cgiId len=${reqBytes.size}")
+        if (RemoveOfficialAccountAdsDebugLog.enabled) {
+            WeLogger.i("$TAG.Diag", "REQ  uri=$uri cgiId=$cgiId len=${reqBytes.size}")
+        }
         return null
     }
 
     override fun onResponse(uri: String, cgiId: Int, respBytes: ByteArray): ByteArray? {
-        if (DIAG_ALL_URIS) WeLogger.i("$TAG.Diag", "RESP uri=$uri cgiId=$cgiId len=${respBytes.size}")
+        val debugLog = RemoveOfficialAccountAdsDebugLog.enabled
+        if (debugLog) {
+            WeLogger.i("$TAG.Diag", "RESP uri=$uri cgiId=$cgiId len=${respBytes.size}")
+        }
 
         if (uri !in targetUris) return null
 
@@ -84,7 +107,7 @@ object RemoveOfficialAccountAds : SwitchFeature(), IWePacketInterceptor {
             val root = data.toJsonObject()
             val usesItemSchema = uri in itemSchemaUris
 
-            if (CAPTURE_MODE) {
+            if (debugLog) {
                 captureDump(uri, cgiId, respBytes.size, root, usesItemSchema)
             }
 

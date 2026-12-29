@@ -120,6 +120,8 @@
     <string name="color_picker_invalid_argb">色值格式不正确 (#AARRGGBB)</string>
     <string name="date_time_invalid_format">时间格式不正确 (%1$s)</string>
     <string name="date_time_choose_time">选择时间</string>
+    <string name="feature_remove_official_account_ads_debug_log_name">公众号去广告调试日志</string>
+    <string name="feature_remove_official_account_ads_debug_log_description">开启后打印所有请求 URI 与完整广告抓包 JSON（排查问题时开启，日常建议关闭以节省性能）</string>
     <string name="nav_home">主页</string>
     <string name="nav_features">功能</string>
     <string name="nav_logs">日志</string>
