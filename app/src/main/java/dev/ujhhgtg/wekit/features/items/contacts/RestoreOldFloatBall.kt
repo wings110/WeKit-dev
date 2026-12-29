@@ -33,7 +33,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     private const val TAG = "RestoreOldFloatBall"
     private const val CLASS_MULTITASK_UIC = "com.tencent.mm.plugin.multitask.ui.uic.MultiTaskUIC"
 
-    // 1. FloatBallSwitchUtil (gy1.s)
+    // 1. FloatBallSwitchUtil
     private val methodFloatBallNewStyle by dexMethod {
         matcher {
             usingStrings("MicroMsg.FloatBallSwitchUtil", "key_float_ball_new_style")
@@ -58,7 +58,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
-    // 2. PluginMultiTask (l2.Fk / 原 kk) —— 纯特征匹配，零硬编码类名
+    // 2. PluginMultiTask
     private val methodMultiTaskStarMigration by dexMethod {
         matcher {
             declaredClass {
@@ -75,7 +75,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
-    // 3. PluginMultiTaskService (u2.hk)
+    // 3. PluginMultiTaskService
     private val methodMultiTaskServiceHk by dexMethod {
         matcher {
             declaredClass {
@@ -134,18 +134,19 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     // 运行期零查找缓存（全部在 onEnable 阶段一次性初始化）
     private var panelField: Field? = null
     private var dotsViewField: Field? = null
+    private var orientationField: Field? = null
+    private var tabIndexField: Field? = null
+    private var helperField: Field? = null
     private var showPanelMethod: Method? = null
     private var isInPanelMethod: Method? = null
     private var hasCardsMethod: Method? = null
     private var getCanSlideMethod: Method? = null
     private var setCanSlideMethod: Method? = null
+    private var isHeaderOpenMethod: Method? = null
+    private var isVasForegroundMethod: Method? = null
 
     private var lastBoundViewRef: WeakReference<ImageView>? = null
     private var lastBoundUicRef: WeakReference<Any>? = null
-
-    // 记录最近一次原生 a8(boolean) 的判定结果；启动默认在微信主页 (Tab 0)
-    @Volatile
-    private var lastIsHomeTab: Boolean = true
 
     // 单例点击监听器，避免重复创建匿名对象
     private val dotsClickListener = View.OnClickListener {
@@ -157,43 +158,46 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
-    // 在 MultiTaskUIC.java 中，a8(boolean) 是唯一调用 eVar.setCanSlide(...) 的地方
-    private val enableSlideCallback = object : HookCallback() {
+    private val syncCallback = object : HookCallback() {
         override fun afterHookedMethod(param: HookParam) {
             val uic = param.thisObject ?: return
-            val args = param.args
-            if (args.isNotEmpty()) {
-                val arg = args[0] as? Boolean
-                if (arg != null && lastIsHomeTab != arg) {
-                    lastIsHomeTab = arg
-                }
-            }
-            syncSlideAndDots(uic, lastIsHomeTab)
+            syncSlideAndDots(uic)
         }
     }
 
-    private val onResumeCallback = object : HookCallback() {
-        override fun afterHookedMethod(param: HookParam) {
-            val uic = param.thisObject ?: return
-            // 回到主界面（例如小程序最小化）时，用最近一次的 Tab 状态同步 canSlide 和左上角两个点
-            syncSlideAndDots(uic, lastIsHomeTab)
-        }
-    }
-
-    private fun syncSlideAndDots(uic: Any, isHomeTab: Boolean) {
+    private fun syncSlideAndDots(uic: Any) {
         try {
             val panelObj = panelField?.get(uic) ?: return
             val inPanel = isInPanelMethod?.invoke(uic) == java.lang.Boolean.TRUE
             val hasCardsNow = !inPanel && hasCardsMethod?.invoke(uic) == java.lang.Boolean.TRUE
 
-            // 仅在「面板内」或「主页(Tab 0)且存在浮窗卡片」时允许右滑
-            val allowSlide = inPanel || (hasCardsNow && isHomeTab)
+            // 沿用 8.0.81 验证通过的判定逻辑：
+            // 仅在「面板内」或「有浮窗卡片 && 非横屏 && 主页(Tab 0) && header未展开 && 非Vas前台」时允许右滑
+            val allowSlide = if (inPanel) {
+                true
+            } else if (hasCardsNow &&
+                (orientationField?.getInt(uic) ?: 1) != 2 &&
+                (tabIndexField?.getInt(uic) ?: 0) == 0
+            ) {
+                val helper = helperField?.get(uic)
+                if (helper == null) {
+                    true
+                } else {
+                    val headerOpen = isHeaderOpenMethod ?: helper.javaClass.getMethod("a")
+                        .also { isHeaderOpenMethod = it }
+                    val vasFg = isVasForegroundMethod ?: helper.javaClass.getMethod("e")
+                        .also { isVasForegroundMethod = it }
+                    headerOpen.invoke(helper) != java.lang.Boolean.TRUE &&
+                        vasFg.invoke(helper) != java.lang.Boolean.TRUE
+                }
+            } else {
+                false
+            }
+
             val getCanSlide = getCanSlideMethod
             val setCanSlide = setCanSlideMethod
             if (getCanSlide != null && setCanSlide != null) {
                 val currentCanSlide = getCanSlide.invoke(panelObj) == java.lang.Boolean.TRUE
-                // 临时诊断日志：若确认首次主页仍无法右滑，查看 isHome / hasCards / allow / prevCanSlide 即可定案；验证完成后可删除
-                WeLogger.i(TAG, "sync: isHome=$isHomeTab inPanel=$inPanel hasCards=$hasCardsNow allow=$allowSlide prevCanSlide=$currentCanSlide")
                 if (currentCanSlide != allowSlide) {
                     setCanSlide.invoke(
                         panelObj,
@@ -260,7 +264,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             }
             val uicClass = showMethod.declaringClass
 
-            // 按类型动态定位字段，零硬编码短字段名
+            // 按类型动态定位面板和入口图标字段
             val foundPanelField = uicClass.declaredFields.firstOrNull { field ->
                 field.type.methods.any { it.name == "setCanSlide" && it.parameterTypes.size == 1 }
             }?.apply { isAccessible = true }
@@ -270,6 +274,11 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
                 it.type == ImageView::class.java
             }?.apply { isAccessible = true }
                 ?: error("dotsViewField (ImageView) not found in $CLASS_MULTITASK_UIC")
+
+            // 8.0.82 MultiTaskUIC: j=orientation, k=tabIndex, s=ay3.e helper
+            orientationField = uicClass.getDeclaredField("j").apply { isAccessible = true }
+            tabIndexField = uicClass.getDeclaredField("k").apply { isAccessible = true }
+            helperField = uicClass.getDeclaredField("s").apply { isAccessible = true }
 
             val panelType = foundPanelField.type
             getCanSlideMethod = panelType.getMethod("getCanSlide")
@@ -281,8 +290,8 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             hasCardsMethod = cardsMethod
 
             val onResumeMethod = uicClass.getDeclaredMethod("onResume")
-            registerUnhook(enableSlideMethod.hookDirectly(enableSlideCallback))
-            registerUnhook(onResumeMethod.hookDirectly(onResumeCallback))
+            registerUnhook(enableSlideMethod.hookDirectly(syncCallback))
+            registerUnhook(onResumeMethod.hookDirectly(syncCallback))
 
             WeLogger.i(TAG, "Hooked MultiTaskUIC dynamically (main process)")
         } catch (e: Throwable) {
@@ -293,14 +302,18 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     override fun onDisable() {
         panelField = null
         dotsViewField = null
+        orientationField = null
+        tabIndexField = null
+        helperField = null
         showPanelMethod = null
         isInPanelMethod = null
         hasCardsMethod = null
         getCanSlideMethod = null
         setCanSlideMethod = null
+        isHeaderOpenMethod = null
+        isVasForegroundMethod = null
         lastBoundViewRef = null
         lastBoundUicRef = null
-        lastIsHomeTab = true
         WeLogger.i(TAG, "Disabled RestoreOldFloatBall (restart WeChat to take effect)")
     }
 }
