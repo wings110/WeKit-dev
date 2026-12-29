@@ -153,21 +153,31 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
-    private val syncCallback = object : HookCallback() {
+    private val enableSlideCallback = object : HookCallback() {
         override fun afterHookedMethod(param: HookParam) {
             val uic = param.thisObject ?: return
-            syncSlideAndDots(uic)
+            // 直接沿用微信原生 a8(boolean) 的判定结果：false = 非主页，直接交给微信原生锁死右滑
+            val isHomeTab = param.args.getOrNull(0) as? Boolean ?: return
+            syncSlideAndDots(uic, isHomeTab)
         }
     }
 
-    private fun syncSlideAndDots(uic: Any) {
+    private val onResumeCallback = object : HookCallback() {
+        override fun afterHookedMethod(param: HookParam) {
+            val uic = param.thisObject ?: return
+            // onResume 时仅同步左上角两个点的状态；canSlide 仅在 Tab 切换或有卡片且面板允许时由原生逻辑控制
+            syncDotsOnly(uic)
+        }
+    }
+
+    private fun syncSlideAndDots(uic: Any, isHomeTab: Boolean) {
         try {
             val panelObj = panelField?.get(uic) ?: return
             val inPanel = isInPanelMethod?.invoke(uic) == java.lang.Boolean.TRUE
             val hasCardsNow = !inPanel && hasCardsMethod?.invoke(uic) == java.lang.Boolean.TRUE
 
-            // 只要在面板内，或者主页有浮窗卡片，就允许右滑打开磨砂玻璃卡片页
-            val allowSlide = inPanel || hasCardsNow
+            // 严格跟随原生 isHomeTab：非主页时强制不允许右滑
+            val allowSlide = inPanel || (hasCardsNow && isHomeTab)
             val getCanSlide = getCanSlideMethod
             val setCanSlide = setCanSlideMethod
             if (getCanSlide != null && setCanSlide != null) {
@@ -180,14 +190,26 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
                 }
             }
 
-            val dotsView = dotsViewField?.get(uic) as? ImageView ?: return
-            val shouldShow = !inPanel && hasCardsNow
-            if (Looper.myLooper() === Looper.getMainLooper()) {
-                applyDotsUi(dotsView, uic, shouldShow)
-            } else {
-                dotsView.post { applyDotsUi(dotsView, uic, shouldShow) }
-            }
+            syncDotsView(uic, !inPanel && hasCardsNow)
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun syncDotsOnly(uic: Any) {
+        try {
+            val inPanel = isInPanelMethod?.invoke(uic) == java.lang.Boolean.TRUE
+            val hasCardsNow = !inPanel && hasCardsMethod?.invoke(uic) == java.lang.Boolean.TRUE
+            syncDotsView(uic, !inPanel && hasCardsNow)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun syncDotsView(uic: Any, shouldShow: Boolean) {
+        val dotsView = dotsViewField?.get(uic) as? ImageView ?: return
+        if (Looper.myLooper() === Looper.getMainLooper()) {
+            applyDotsUi(dotsView, uic, shouldShow)
+        } else {
+            dotsView.post { applyDotsUi(dotsView, uic, shouldShow) }
         }
     }
 
@@ -259,8 +281,8 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             hasCardsMethod = cardsMethod
 
             val onResumeMethod = uicClass.getDeclaredMethod("onResume")
-            registerUnhook(enableSlideMethod.hookDirectly(syncCallback))
-            registerUnhook(onResumeMethod.hookDirectly(syncCallback))
+            registerUnhook(enableSlideMethod.hookDirectly(enableSlideCallback))
+            registerUnhook(onResumeMethod.hookDirectly(onResumeCallback))
 
             WeLogger.i(TAG, "Hooked MultiTaskUIC dynamically (main process)")
         } catch (e: Throwable) {
