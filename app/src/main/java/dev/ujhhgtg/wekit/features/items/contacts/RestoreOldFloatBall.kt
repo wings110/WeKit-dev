@@ -44,7 +44,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
 
     private val methodMultiFloatBallMode by dexMethod {
         matcher {
-            usingStrings("MicroMsg.FloatBallSwitchUtil", "key_multi_float_ball_mode_enable")
+            usingStrings("MicroMsg.FloatBallSwitchUtil", "multiFloatBallMode: current=")
             paramCount(0)
             returnType(Boolean::class.javaPrimitiveType!!)
         }
