@@ -18,6 +18,8 @@
     <string name="dialog_cancel">Cancel</string>
     <string name="dialog_confirm">Confirm</string>
     <string name="dialog_close">Close</string>
+    <string name="chat_message_time_bg_stroke_alpha">Background stroke opacity</string>
+    <string name="chat_message_time_bg_shadow_alpha">Background shadow opacity</string>
     <string name="chat_message_time_bold">Bold time text</string>
     <string name="chat_message_time_bold_summary">Display enhanced message time text in bold</string>
     <string name="chat_message_time_bg_color_light">Background color (light mode)</string>

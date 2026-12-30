@@ -21,8 +21,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,6 +64,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 const val READ_RECEIPTS_MESSAGE_ID_TAG = 0x7E000010
 const val READ_RECEIPTS_BINDING_GENERATION_TAG = 0x7E000011
@@ -69,7 +72,7 @@ const val READ_RECEIPTS_COUNT_TAG = 0x7E000012
 const val READ_RECEIPTS_NATIVE_TEXT_TAG = 0x7E000013
 private const val MSG_TIME_LAYOUT_STATE_TAG = 0x7E000014
 private const val MSG_TIME_ORIGINAL_BG_TAG = 0x7E000015
-private const val MSG_TIME_BG_COLOR_TAG = 0x7E000016
+private const val MSG_TIME_BG_STYLE_TAG = 0x7E000016
 
 private const val LAYOUT_MODE_CENTER = 1
 private const val LAYOUT_MODE_END = 2
@@ -104,6 +107,8 @@ object MessageTimeEnhancements : ClickableFeature(),
     private var bgColorLight by prefOption("msg_time_bg_color_light", "#FFFFFF")
     private var bgColorDark by prefOption("msg_time_bg_color_dark", "#1A1A1A")
     private var bgAlphaPercent by prefOption("msg_time_bg_alpha_percent", 90)
+    private var bgStrokeAlphaPercent by prefOption("msg_time_bg_stroke_alpha_percent", 5)
+    private var bgShadowAlphaPercent by prefOption("msg_time_bg_shadow_alpha_percent", 4)
     private var textColorLight by prefOption("msg_time_color_light", "gray")
     private var textColorDark by prefOption("msg_time_color_dark", "gray")
 
@@ -118,6 +123,10 @@ object MessageTimeEnhancements : ClickableFeature(),
     @Volatile private var cachedBgColorLightInt: Int = Color.argb(0xE6, 0xFF, 0xFF, 0xFF)
     @Volatile private var cachedBgColorDarkInt: Int = Color.argb(0xE6, 0x1A, 0x1A, 0x1A)
     @Volatile private var cachedBgAlphaPercent: Int = 90
+    @Volatile private var cachedBgStrokeAlphaPercent: Int = 5
+    @Volatile private var cachedBgShadowAlphaPercent: Int = 4
+    @Volatile private var cachedBgStrokeAlphaInt: Int = 13
+    @Volatile private var cachedBgShadowAlphaInt: Int = 10
     @Volatile private var cachedColorLightInt: Int = Color.GRAY
     @Volatile private var cachedColorDarkInt: Int = Color.GRAY
     @Volatile private var compiledTokens: List<FormatToken> = emptyList()
@@ -160,24 +169,27 @@ object MessageTimeEnhancements : ClickableFeature(),
         shadowOffsetPx: Int,
     ) : LayerDrawable(
         arrayOf(
-            // 底层：极淡的底部投影
+            // 底层：底部轻投影
             GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 this.cornerRadius = cornerRadius
                 setColor(shadowColor)
             },
-            // 上层：自定义背景色 + 极细浅描边
+            // 上层：自定义背景色 + 极细描边
             GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 this.cornerRadius = cornerRadius
                 setColor(fillColor)
-                setStroke(strokeWidth, strokeColor)
+                if (strokeWidth > 0 && Color.alpha(strokeColor) > 0) {
+                    setStroke(strokeWidth, strokeColor)
+                }
             }
         )
     ) {
         init {
-            setLayerInset(0, 0, shadowOffsetPx, 0, 0)
-            setLayerInset(1, 0, 0, 0, shadowOffsetPx)
+            val inset = if (Color.alpha(shadowColor) > 0) shadowOffsetPx else 0
+            setLayerInset(0, 0, inset, 0, 0)
+            setLayerInset(1, 0, 0, 0, inset)
         }
     }
 
@@ -215,6 +227,12 @@ object MessageTimeEnhancements : ClickableFeature(),
         val alphaInt = (clampedAlpha * 255 / 100).coerceIn(0, 255)
         cachedBgColorLightInt = applyAlpha(parseColorSafe(bgColorLight, Color.WHITE), alphaInt)
         cachedBgColorDarkInt = applyAlpha(parseColorSafe(bgColorDark, Color.rgb(0x1A, 0x1A, 0x1A)), alphaInt)
+        val clampedStroke = bgStrokeAlphaPercent.coerceIn(0, 100)
+        cachedBgStrokeAlphaPercent = clampedStroke
+        cachedBgStrokeAlphaInt = (clampedStroke * 255 / 100).coerceIn(0, 255)
+        val clampedShadow = bgShadowAlphaPercent.coerceIn(0, 100)
+        cachedBgShadowAlphaPercent = clampedShadow
+        cachedBgShadowAlphaInt = (clampedShadow * 255 / 100).coerceIn(0, 255)
         cachedColorLightInt = parseColorSafe(textColorLight, Color.GRAY)
         cachedColorDarkInt = parseColorSafe(textColorDark, Color.GRAY)
         configInitialized = true
@@ -273,9 +291,7 @@ object MessageTimeEnhancements : ClickableFeature(),
             cachedBgVerticalPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, metrics).toInt()
             cachedHorizontalBgPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6f, metrics).toInt()
             cachedBgCornerRadiusPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 3f, metrics)
-            // 更轻的底部阴影偏移
             cachedBgShadowOffsetPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 0.5f, metrics).toInt().coerceAtLeast(1)
-            // 时间整体轻微下移 2dp，视觉上更贴近下方消息
             cachedTimeOffsetYPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2f, metrics)
             cachedDensity = d
         }
@@ -289,20 +305,24 @@ object MessageTimeEnhancements : ClickableFeature(),
 
     private fun createBgDrawable(darkMode: Boolean): TimeBgDrawable {
         val fillColor = if (darkMode) cachedBgColorDarkInt else cachedBgColorLightInt
-        val strokeColor = if (darkMode) {
-            Color.argb(0x1A, 0xFF, 0xFF, 0xFF) // 深色模式：约 10% 透明细白边
+        val strokeAlpha = cachedBgStrokeAlphaInt
+        val shadowAlpha = cachedBgShadowAlphaInt
+        val strokeColor = if (strokeAlpha <= 0) {
+            Color.TRANSPARENT
+        } else if (darkMode) {
+            Color.argb(strokeAlpha, 0xFF, 0xFF, 0xFF)
         } else {
-            Color.argb(0x0D, 0x00, 0x00, 0x00) // 浅色模式：约 5% 透明极淡灰边
+            Color.argb(strokeAlpha, 0x00, 0x00, 0x00)
         }
-        val shadowColor = if (darkMode) {
-            Color.argb(0x24, 0x00, 0x00, 0x00) // 深色模式：约 14% 轻投影
+        val shadowColor = if (shadowAlpha <= 0) {
+            Color.TRANSPARENT
         } else {
-            Color.argb(0x09, 0x00, 0x00, 0x00) // 浅色模式：约 3.5% 极浅投影
+            Color.argb(shadowAlpha, 0x00, 0x00, 0x00)
         }
         return TimeBgDrawable(
             fillColor = fillColor,
             cornerRadius = cachedBgCornerRadiusPx,
-            strokeWidth = 1, // 物理 1px 最细描边
+            strokeWidth = if (strokeAlpha > 0) 1 else 0,
             strokeColor = strokeColor,
             shadowColor = shadowColor,
             shadowOffsetPx = cachedBgShadowOffsetPx,
@@ -410,19 +430,22 @@ object MessageTimeEnhancements : ClickableFeature(),
 
     private fun applyTimeBackground(time: TextView, darkMode: Boolean, showBg: Boolean, textChanged: Boolean) {
         val currentBg = time.background
-        val desiredColor = if (darkMode) cachedBgColorDarkInt else cachedBgColorLightInt
-        val currentAppliedColor = time.getTag(MSG_TIME_BG_COLOR_TAG) as? Int
+        val fillColor = if (darkMode) cachedBgColorDarkInt else cachedBgColorLightInt
+        // 将填充色、描边透明度、阴影透明度打包为单一 Long，任一参数变动即重绘背景
+        val desiredStyleKey = (fillColor.toLong() and 0xFFFFFFFFL) or
+            ((cachedBgStrokeAlphaInt.toLong() and 0xFFL) shl 32) or
+            ((cachedBgShadowAlphaInt.toLong() and 0xFFL) shl 40)
+        val currentStyleKey = time.getTag(MSG_TIME_BG_STYLE_TAG) as? Long
 
         if (showBg) {
             val hp = cachedHorizontalBgPaddingPx
             val vp = cachedBgVerticalPaddingPx
-            if (currentAppliedColor != desiredColor || currentBg !is TimeBgDrawable) {
+            if (currentStyleKey != desiredStyleKey || currentBg !is TimeBgDrawable) {
                 if (time.getTag(MSG_TIME_ORIGINAL_BG_TAG) == null && currentBg !is TimeBgDrawable) {
                     time.setTag(MSG_TIME_ORIGINAL_BG_TAG, currentBg ?: Unit)
                 }
-                // 每个 TextView 独立实例，避免共享 Drawable 的 mBounds 互相覆盖导致背景框被截短
                 time.background = createBgDrawable(darkMode)
-                time.setTag(MSG_TIME_BG_COLOR_TAG, desiredColor)
+                time.setTag(MSG_TIME_BG_STYLE_TAG, desiredStyleKey)
             }
             if (time.paddingLeft != hp || time.paddingRight != hp || time.paddingTop != vp || time.paddingBottom != vp) {
                 time.setPadding(hp, vp, hp, vp)
@@ -431,10 +454,10 @@ object MessageTimeEnhancements : ClickableFeature(),
             }
         } else {
             val vp = cachedVerticalPaddingPx
-            if (currentAppliedColor != null || currentBg is TimeBgDrawable) {
+            if (currentStyleKey != null || currentBg is TimeBgDrawable) {
                 val orig = time.getTag(MSG_TIME_ORIGINAL_BG_TAG)
                 time.background = if (orig is Drawable) orig else null
-                time.setTag(MSG_TIME_BG_COLOR_TAG, null)
+                time.setTag(MSG_TIME_BG_STYLE_TAG, null)
                 time.setPadding(0, vp, 0, vp)
             } else if (time.paddingTop != vp || time.paddingBottom != vp) {
                 time.setPadding(time.paddingLeft, vp, time.paddingRight, vp)
@@ -625,6 +648,8 @@ object MessageTimeEnhancements : ClickableFeature(),
             var bgColorLightInput by remember { mutableStateOf(bgColorLight) }
             var bgColorDarkInput by remember { mutableStateOf(bgColorDark) }
             var bgAlphaInputRaw by remember { mutableStateOf(cachedBgAlphaPercent.toString()) }
+            var bgStrokeAlphaInput by remember { mutableFloatStateOf(cachedBgStrokeAlphaPercent.toFloat()) }
+            var bgShadowAlphaInput by remember { mutableFloatStateOf(cachedBgShadowAlphaPercent.toFloat()) }
             var textColorLightInput by remember { mutableStateOf(textColorLight) }
             var textColorDarkInput by remember { mutableStateOf(textColorDark) }
             var isFocused by remember { mutableStateOf(false) }
@@ -779,6 +804,34 @@ object MessageTimeEnhancements : ClickableFeature(),
                                     )
                                 }
                             }
+                            item {
+                                BaseSupportingWidget(
+                                    title = "${stringResource(R.string.chat_message_time_bg_stroke_alpha)}: ${bgStrokeAlphaInput.roundToInt()}%",
+                                ) {
+                                    Slider(
+                                        value = bgStrokeAlphaInput,
+                                        onValueChange = { bgStrokeAlphaInput = it },
+                                        valueRange = 0f..100f,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp)
+                                    )
+                                }
+                            }
+                            item {
+                                BaseSupportingWidget(
+                                    title = "${stringResource(R.string.chat_message_time_bg_shadow_alpha)}: ${bgShadowAlphaInput.roundToInt()}%",
+                                ) {
+                                    Slider(
+                                        value = bgShadowAlphaInput,
+                                        onValueChange = { bgShadowAlphaInput = it },
+                                        valueRange = 0f..100f,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -806,6 +859,8 @@ object MessageTimeEnhancements : ClickableFeature(),
                         bgColorLight = bgColorLightInput
                         bgColorDark = bgColorDarkInput
                         bgAlphaPercent = alphaInput
+                        bgStrokeAlphaPercent = bgStrokeAlphaInput.roundToInt()
+                        bgShadowAlphaPercent = bgShadowAlphaInput.roundToInt()
                         textColorLight = textColorLightInput
                         textColorDark = textColorDarkInput
                         refreshConfigCache()

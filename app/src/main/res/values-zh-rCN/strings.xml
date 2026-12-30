@@ -11,6 +11,8 @@
     <string name="dialog_cancel">取消</string>
     <string name="dialog_confirm">确定</string>
     <string name="dialog_close">关闭</string>
+    <string name="chat_message_time_bg_stroke_alpha">背景描边不透明度</string>
+    <string name="chat_message_time_bg_shadow_alpha">背景阴影不透明度</string>
     <string name="chat_message_time_bold">时间文字加粗</string>
     <string name="chat_message_time_bold_summary">开启后加粗显示增强后的消息时间文字</string>
     <string name="chat_message_time_bg_color_light">背景颜色（浅色模式）</string>
