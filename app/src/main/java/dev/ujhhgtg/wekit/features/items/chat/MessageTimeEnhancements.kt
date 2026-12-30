@@ -140,8 +140,8 @@ object MessageTimeEnhancements : ClickableFeature(),
     @Volatile private var cachedBgVerticalPaddingPx = 0
     @Volatile private var cachedHorizontalBgPaddingPx = 0
     @Volatile private var cachedBgCornerRadiusPx = 0f
-    @Volatile private var cachedBgStrokeWidthPx = 1
     @Volatile private var cachedBgShadowOffsetPx = 1
+    @Volatile private var cachedTimeOffsetYPx = 0f
     @Volatile private var cachedTextSizePx = 0f
 
     // 按天缓存本地时区的零点时间戳，消除 $relativeTime 每条消息的 java.time 对象分配
@@ -166,7 +166,7 @@ object MessageTimeEnhancements : ClickableFeature(),
                 this.cornerRadius = cornerRadius
                 setColor(shadowColor)
             },
-            // 上层：自定义背景色 + 细腻描边
+            // 上层：自定义背景色 + 极细浅描边
             GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 this.cornerRadius = cornerRadius
@@ -176,9 +176,7 @@ object MessageTimeEnhancements : ClickableFeature(),
         )
     ) {
         init {
-            // 底层投影向下偏移，模拟轻度悬浮立体感
             setLayerInset(0, 0, shadowOffsetPx, 0, 0)
-            // 上层主背景底部留出投影空间，避免被投影完全盖住
             setLayerInset(1, 0, 0, 0, shadowOffsetPx)
         }
     }
@@ -275,8 +273,10 @@ object MessageTimeEnhancements : ClickableFeature(),
             cachedBgVerticalPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, metrics).toInt()
             cachedHorizontalBgPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6f, metrics).toInt()
             cachedBgCornerRadiusPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 3f, metrics)
-            cachedBgStrokeWidthPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 0.5f, metrics).toInt().coerceAtLeast(1)
-            cachedBgShadowOffsetPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1f, metrics).toInt().coerceAtLeast(1)
+            // 更轻的底部阴影偏移
+            cachedBgShadowOffsetPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 0.5f, metrics).toInt().coerceAtLeast(1)
+            // 时间整体轻微下移 2dp，视觉上更贴近下方消息
+            cachedTimeOffsetYPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2f, metrics)
             cachedDensity = d
         }
         val sd = metrics.scaledDensity
@@ -290,19 +290,19 @@ object MessageTimeEnhancements : ClickableFeature(),
     private fun createBgDrawable(darkMode: Boolean): TimeBgDrawable {
         val fillColor = if (darkMode) cachedBgColorDarkInt else cachedBgColorLightInt
         val strokeColor = if (darkMode) {
-            Color.argb(0x33, 0xFF, 0xFF, 0xFF) // 深色模式：20% 透明细白边
+            Color.argb(0x1A, 0xFF, 0xFF, 0xFF) // 深色模式：约 10% 透明细白边
         } else {
-            Color.argb(0x1F, 0x00, 0x00, 0x00) // 浅色模式：12% 透明细灰边
+            Color.argb(0x0D, 0x00, 0x00, 0x00) // 浅色模式：约 5% 透明极淡灰边
         }
         val shadowColor = if (darkMode) {
-            Color.argb(0x40, 0x00, 0x00, 0x00) // 深色模式：25% 投影
+            Color.argb(0x24, 0x00, 0x00, 0x00) // 深色模式：约 14% 轻投影
         } else {
-            Color.argb(0x14, 0x00, 0x00, 0x00) // 浅色模式：8% 轻投影
+            Color.argb(0x09, 0x00, 0x00, 0x00) // 浅色模式：约 3.5% 极浅投影
         }
         return TimeBgDrawable(
             fillColor = fillColor,
             cornerRadius = cachedBgCornerRadiusPx,
-            strokeWidth = cachedBgStrokeWidthPx,
+            strokeWidth = 1, // 物理 1px 最细描边
             strokeColor = strokeColor,
             shadowColor = shadowColor,
             shadowOffsetPx = cachedBgShadowOffsetPx,
@@ -494,6 +494,10 @@ object MessageTimeEnhancements : ClickableFeature(),
 
         if (abs(time.textSize - cachedTextSizePx) > 0.5f) {
             time.setTextSize(TypedValue.COMPLEX_UNIT_PX, cachedTextSizePx)
+        }
+
+        if (time.translationY != cachedTimeOffsetYPx) {
+            time.translationY = cachedTimeOffsetYPx
         }
 
         applyTimeBackground(time, darkMode, cachedShowBackground, textChanged)
