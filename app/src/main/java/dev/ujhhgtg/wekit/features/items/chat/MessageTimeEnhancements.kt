@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.util.TypedValue
@@ -122,10 +123,6 @@ object MessageTimeEnhancements : ClickableFeature(),
     @Volatile private var compiledTokens: List<FormatToken> = emptyList()
     @Volatile private var configInitialized: Boolean = false
 
-    // 复用共享的背景 Drawable 实例（仅在颜色或屏幕密度变化时重建）
-    @Volatile private var cachedBgLightDrawable: TimeBgDrawable? = null
-    @Volatile private var cachedBgDarkDrawable: TimeBgDrawable? = null
-
     // 主线程渲染复用的 StringBuilder，消除高频滑动下的临时对象分配
     private val reusableSb = object : ThreadLocal<StringBuilder>() {
         override fun initialValue(): StringBuilder = StringBuilder(48)
@@ -143,6 +140,8 @@ object MessageTimeEnhancements : ClickableFeature(),
     @Volatile private var cachedBgVerticalPaddingPx = 0
     @Volatile private var cachedHorizontalBgPaddingPx = 0
     @Volatile private var cachedBgCornerRadiusPx = 0f
+    @Volatile private var cachedBgStrokeWidthPx = 1
+    @Volatile private var cachedBgShadowOffsetPx = 1
     @Volatile private var cachedTextSizePx = 0f
 
     // 按天缓存本地时区的零点时间戳，消除 $relativeTime 每条消息的 java.time 对象分配
@@ -152,11 +151,35 @@ object MessageTimeEnhancements : ClickableFeature(),
     @Volatile private var cachedTomorrowStartMillis = 0L
     @Volatile private var cachedTodayEpochDay = 0L
 
-    private class TimeBgDrawable(color: Int, cornerRadius: Float) : GradientDrawable() {
+    private class TimeBgDrawable(
+        fillColor: Int,
+        cornerRadius: Float,
+        strokeWidth: Int,
+        strokeColor: Int,
+        shadowColor: Int,
+        shadowOffsetPx: Int,
+    ) : LayerDrawable(
+        arrayOf(
+            // 底层：极淡的底部投影
+            GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                this.cornerRadius = cornerRadius
+                setColor(shadowColor)
+            },
+            // 上层：自定义背景色 + 细腻描边
+            GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                this.cornerRadius = cornerRadius
+                setColor(fillColor)
+                setStroke(strokeWidth, strokeColor)
+            }
+        )
+    ) {
         init {
-            shape = RECTANGLE
-            this.cornerRadius = cornerRadius
-            setColor(color)
+            // 底层投影向下偏移，模拟轻度悬浮立体感
+            setLayerInset(0, 0, shadowOffsetPx, 0, 0)
+            // 上层主背景底部留出投影空间，避免被投影完全盖住
+            setLayerInset(1, 0, 0, 0, shadowOffsetPx)
         }
     }
 
@@ -196,8 +219,6 @@ object MessageTimeEnhancements : ClickableFeature(),
         cachedBgColorDarkInt = applyAlpha(parseColorSafe(bgColorDark, Color.rgb(0x1A, 0x1A, 0x1A)), alphaInt)
         cachedColorLightInt = parseColorSafe(textColorLight, Color.GRAY)
         cachedColorDarkInt = parseColorSafe(textColorDark, Color.GRAY)
-        cachedBgLightDrawable = null
-        cachedBgDarkDrawable = null
         configInitialized = true
     }
 
@@ -252,10 +273,10 @@ object MessageTimeEnhancements : ClickableFeature(),
             cachedEdgeMarginPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12f, metrics).toInt()
             cachedVerticalPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2f, metrics).toInt()
             cachedBgVerticalPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, metrics).toInt()
-            cachedHorizontalBgPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 5f, metrics).toInt()
+            cachedHorizontalBgPaddingPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6f, metrics).toInt()
             cachedBgCornerRadiusPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 3f, metrics)
-            cachedBgLightDrawable = null
-            cachedBgDarkDrawable = null
+            cachedBgStrokeWidthPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 0.5f, metrics).toInt().coerceAtLeast(1)
+            cachedBgShadowOffsetPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1f, metrics).toInt().coerceAtLeast(1)
             cachedDensity = d
         }
         val sd = metrics.scaledDensity
@@ -266,14 +287,26 @@ object MessageTimeEnhancements : ClickableFeature(),
         }
     }
 
-    private fun getOrCreateBgDrawable(darkMode: Boolean): TimeBgDrawable {
-        return if (darkMode) {
-            cachedBgDarkDrawable ?: TimeBgDrawable(cachedBgColorDarkInt, cachedBgCornerRadiusPx)
-                .also { cachedBgDarkDrawable = it }
+    private fun createBgDrawable(darkMode: Boolean): TimeBgDrawable {
+        val fillColor = if (darkMode) cachedBgColorDarkInt else cachedBgColorLightInt
+        val strokeColor = if (darkMode) {
+            Color.argb(0x33, 0xFF, 0xFF, 0xFF) // 深色模式：20% 透明细白边
         } else {
-            cachedBgLightDrawable ?: TimeBgDrawable(cachedBgColorLightInt, cachedBgCornerRadiusPx)
-                .also { cachedBgLightDrawable = it }
+            Color.argb(0x1F, 0x00, 0x00, 0x00) // 浅色模式：12% 透明细灰边
         }
+        val shadowColor = if (darkMode) {
+            Color.argb(0x40, 0x00, 0x00, 0x00) // 深色模式：25% 投影
+        } else {
+            Color.argb(0x14, 0x00, 0x00, 0x00) // 浅色模式：8% 轻投影
+        }
+        return TimeBgDrawable(
+            fillColor = fillColor,
+            cornerRadius = cachedBgCornerRadiusPx,
+            strokeWidth = cachedBgStrokeWidthPx,
+            strokeColor = strokeColor,
+            shadowColor = shadowColor,
+            shadowOffsetPx = cachedBgShadowOffsetPx,
+        )
     }
 
     private fun ensureDayBoundaries(now: Long) {
@@ -375,7 +408,7 @@ object MessageTimeEnhancements : ClickableFeature(),
         return sb.toString()
     }
 
-    private fun applyTimeBackground(time: TextView, darkMode: Boolean, showBg: Boolean) {
+    private fun applyTimeBackground(time: TextView, darkMode: Boolean, showBg: Boolean, textChanged: Boolean) {
         val currentBg = time.background
         val desiredColor = if (darkMode) cachedBgColorDarkInt else cachedBgColorLightInt
         val currentAppliedColor = time.getTag(MSG_TIME_BG_COLOR_TAG) as? Int
@@ -387,11 +420,14 @@ object MessageTimeEnhancements : ClickableFeature(),
                 if (time.getTag(MSG_TIME_ORIGINAL_BG_TAG) == null && currentBg !is TimeBgDrawable) {
                     time.setTag(MSG_TIME_ORIGINAL_BG_TAG, currentBg ?: Unit)
                 }
-                time.background = getOrCreateBgDrawable(darkMode)
+                // 每个 TextView 独立实例，避免共享 Drawable 的 mBounds 互相覆盖导致背景框被截短
+                time.background = createBgDrawable(darkMode)
                 time.setTag(MSG_TIME_BG_COLOR_TAG, desiredColor)
             }
             if (time.paddingLeft != hp || time.paddingRight != hp || time.paddingTop != vp || time.paddingBottom != vp) {
                 time.setPadding(hp, vp, hp, vp)
+            } else if (textChanged) {
+                time.requestLayout()
             }
         } else {
             val vp = cachedVerticalPaddingPx
@@ -431,7 +467,8 @@ object MessageTimeEnhancements : ClickableFeature(),
             localizedChatString(R.string.chat_read_receipts_count, it)
         }
         val finalText = renderReadReceiptText(baseText, localizedReadText, enhancementActive)
-        if (!TextUtils.equals(time.text, finalText)) {
+        val textChanged = !TextUtils.equals(time.text, finalText)
+        if (textChanged) {
             time.text = finalText
         }
         if ((forceVisible || cachedAlwaysVisible) && time.visibility != View.VISIBLE) {
@@ -459,7 +496,7 @@ object MessageTimeEnhancements : ClickableFeature(),
             time.setTextSize(TypedValue.COMPLEX_UNIT_PX, cachedTextSizePx)
         }
 
-        applyTimeBackground(time, darkMode, cachedShowBackground)
+        applyTimeBackground(time, darkMode, cachedShowBackground, textChanged)
 
         val edgeMarginPx = cachedEdgeMarginPx
         val lp = time.layoutParams as? RelativeLayout.LayoutParams
