@@ -5,7 +5,6 @@ import android.text.TextWatcher
 import com.tencent.mm.pluginsdk.ui.chat.ChatFooter
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.wekit.R
-import dev.ujhhgtg.wekit.features.api.ui.WeChatInputBarApi.addListener
 import dev.ujhhgtg.wekit.features.core.ApiFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.utils.WeLogger
@@ -44,6 +43,8 @@ object WeChatInputBarApi : ApiFeature() {
         ChatFooter::class.java.reflekt()
             .firstMethod { name = "onAttachedToWindow"; parameterCount = 0 }
             .hookAfter {
+                if (listeners.isEmpty()) return@hookAfter
+
                 val chatFooter = thisObject as ChatFooter
 
                 if (!hookedFooters.add(chatFooter)) return@hookAfter
@@ -53,21 +54,22 @@ object WeChatInputBarApi : ApiFeature() {
                         type { clazz ->
                             clazz.isInterface && clazz.declaredMethods.any { it.name == "addTextChangedListener" }
                         }
-                    }.self.apply { isAccessible = true } // 修正: 使用 .self
+                    }.self.apply { isAccessible = true }
                 }
-                val fieldInstance = inputEditTextExposedField!!.get(chatFooter)!!
-                
+                val fieldInstance = inputEditTextExposedField?.get(chatFooter) ?: return@hookAfter
+
                 if (addTextChangedListenerMethod == null) {
                     addTextChangedListenerMethod = fieldInstance.reflekt().firstMethod {
                         name = "addTextChangedListener"
                         superclass()
-                    }.self.apply { isAccessible = true } // 修正: 使用 .self
+                    }.self.apply { isAccessible = true }
                 }
-                
-                addTextChangedListenerMethod!!.invoke(fieldInstance, object : TextWatcher {
+
+                addTextChangedListenerMethod?.invoke(fieldInstance, object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                     override fun afterTextChanged(s: Editable?) {
+                        if (listeners.isEmpty()) return
                         val text = s?.toString() ?: ""
                         for (listener in listeners) {
                             try {

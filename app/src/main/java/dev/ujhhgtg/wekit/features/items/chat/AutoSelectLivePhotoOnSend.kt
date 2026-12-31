@@ -1,5 +1,6 @@
 package dev.ujhhgtg.wekit.features.items.chat
 
+import android.os.SystemClock
 import android.view.View
 import android.widget.FrameLayout
 import dev.ujhhgtg.wekit.R
@@ -14,6 +15,7 @@ import java.util.WeakHashMap
 object AutoSelectLivePhotoOnSend : SwitchFeature(), IResolveDex {
 
     private const val TAG = "AutoSelectLivePhoto"
+    private const val GLOBAL_DEBOUNCE_MS = 500L
 
     override val technicalId = "自动勾选实况照片"
     override val nameRes = R.string.feature_auto_select_live_photo_name
@@ -34,6 +36,8 @@ object AutoSelectLivePhotoOnSend : SwitchFeature(), IResolveDex {
 
     /** 主线程访问，无需加锁；记录每个实例最近已自动勾选过的 mediaId */
     private val lastClickedMediaId = WeakHashMap<Any, String>()
+    private var lastGlobalMediaId: String? = null
+    private var lastGlobalClickUptimeMs: Long = 0L
 
     private var cachedBtnField: Field? = null
     private var cachedMediaIdField: Field? = null
@@ -71,7 +75,14 @@ object AutoSelectLivePhotoOnSend : SwitchFeature(), IResolveDex {
                     return@hookAfter
                 }
 
+                val now = SystemClock.uptimeMillis()
+                if (lastGlobalMediaId == mediaId && now - lastGlobalClickUptimeMs < GLOBAL_DEBOUNCE_MS) {
+                    return@hookAfter
+                }
+
                 lastClickedMediaId[instance] = mediaId
+                lastGlobalMediaId = mediaId
+                lastGlobalClickUptimeMs = now
                 btn.post {
                     if (btn.visibility == View.VISIBLE && btn.isEnabled && btn.isClickable && !btn.isSelected) {
                         btn.performClick()
@@ -86,6 +97,8 @@ object AutoSelectLivePhotoOnSend : SwitchFeature(), IResolveDex {
 
     override fun onDisable() {
         lastClickedMediaId.clear()
+        lastGlobalMediaId = null
+        lastGlobalClickUptimeMs = 0L
         cachedBtnField = null
         cachedMediaIdField = null
     }

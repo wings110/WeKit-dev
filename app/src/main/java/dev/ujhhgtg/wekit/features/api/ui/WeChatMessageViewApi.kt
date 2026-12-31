@@ -14,8 +14,8 @@ import dev.ujhhgtg.wekit.utils.WeLogger
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 object WeChatMessageViewApi : ApiFeature(), IResolveDex {
@@ -105,40 +105,48 @@ object WeChatMessageViewApi : ApiFeature(), IResolveDex {
 
     override fun onEnable() {
         methodChatItemOnBindView.hookAfter {
-            val holder = args[0]!!
+            val hasCreateListeners = listeners.isNotEmpty()
+            val hasLifecycleListeners = lifecycleListeners.isNotEmpty()
+            if (!hasCreateListeners && !hasLifecycleListeners) return@hookAfter
+
+            val holder = args[0] ?: return@hookAfter
             val view = getHolderView(holder)
-            val message = getMsgInfoFromParam(this)
-            ensureAttachStateListener(view)
 
-            val previous = synchronized(currentBindings) { currentBindings[view] }
-            val bindingChanged = previous?.instance !== message.instance
-            if (view.isAttachedToWindow && bindingChanged && previous != null) {
-                dispatchLifecycle { it.onMessageViewDetached(view, previous) }
-            }
-            synchronized(currentBindings) {
-                currentBindings[view] = message
-            }
-            if (view.isAttachedToWindow && bindingChanged) {
-                dispatchLifecycle { it.onMessageViewAttached(view, message) }
+            if (hasLifecycleListeners) {
+                val message = getMsgInfoFromParam(this)
+                ensureAttachStateListener(view)
+
+                val attached = view.isAttachedToWindow
+                val previous = synchronized(currentBindings) {
+                    currentBindings.put(view, message)
+                }
+                val bindingChanged = previous?.instance !== message.instance
+                if (attached && bindingChanged && previous != null) {
+                    dispatchLifecycle { it.onMessageViewDetached(view, previous) }
+                }
+                if (attached && bindingChanged) {
+                    dispatchLifecycle { it.onMessageViewAttached(view, message) }
+                }
             }
 
-            for (listener in listeners) {
-                try {
-                    listener.onCreateView(this, view)
-                } catch (ex: Exception) {
-                    WeLogger.e(TAG, "listener ${listener.javaClass.name} threw", ex)
+            if (hasCreateListeners) {
+                for (listener in listeners) {
+                    try {
+                        listener.onCreateView(this, view)
+                    } catch (ex: Exception) {
+                        WeLogger.e(TAG, "listener ${listener.javaClass.name} threw", ex)
+                    }
                 }
             }
         }
 
         methodChatItemOnViewRecycled.hookBefore {
-            val holder = args[0]!!
+            if (lifecycleListeners.isEmpty()) return@hookBefore
+            val holder = args[0] ?: return@hookBefore
             val view = getHolderView(holder)
-            val message = synchronized(currentBindings) { currentBindings[view] } ?: return@hookBefore
+            val message = synchronized(currentBindings) { currentBindings.remove(view) }
+                ?: return@hookBefore
             dispatchLifecycle { it.onMessageViewRecycled(view, message) }
-            synchronized(currentBindings) {
-                currentBindings.remove(view)
-            }
         }
     }
 
@@ -147,11 +155,13 @@ object WeChatMessageViewApi : ApiFeature(), IResolveDex {
             if (attachStateListeners.containsKey(view)) return
             val listener = object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(view: View) {
+                    if (lifecycleListeners.isEmpty()) return
                     val message = synchronized(currentBindings) { currentBindings[view] } ?: return
                     dispatchLifecycle { it.onMessageViewAttached(view, message) }
                 }
 
                 override fun onViewDetachedFromWindow(view: View) {
+                    if (lifecycleListeners.isEmpty()) return
                     val message = synchronized(currentBindings) { currentBindings[view] } ?: return
                     dispatchLifecycle { it.onMessageViewDetached(view, message) }
                 }

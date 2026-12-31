@@ -12,10 +12,12 @@ import dev.ujhhgtg.wekit.loader.entry.zygisk.ZygiskLoaderService
 import dev.ujhhgtg.wekit.loader.utils.HybridClassLoader
 import dev.ujhhgtg.wekit.loader.utils.NativeLoader
 import dev.ujhhgtg.wekit.utils.HostInfo
+import dev.ujhhgtg.wekit.utils.TargetProcesses
 import dev.ujhhgtg.wekit.utils.WeLogger
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.File
 import java.lang.reflect.Field
+import java.nio.file.Files
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
 
@@ -63,9 +65,17 @@ object StartupAgent {
         }
         WeLauncher.init(application)
 
-        runCatching {
-            application.dataDir.toPath().resolve("app_qqprotect").deleteRecursively()
-        }.onFailure { WeLogger.e(TAG, "failed to delete app_qqprotect", it) }
+        // Move recursive disk deletion off the main thread and run only in main process.
+        if (TargetProcesses.isInMain) {
+            val targetDir = application.dataDir.toPath().resolve("app_qqprotect")
+            Thread({
+                runCatching {
+                    if (Files.exists(targetDir)) {
+                        targetDir.deleteRecursively()
+                    }
+                }.onFailure { WeLogger.e(TAG, "failed to delete app_qqprotect", it) }
+            }, "WeKit-Cleanup").apply { isDaemon = true }.start()
+        }
 
         // Only commit after every required startup phase completes. The caller
         // already logs a thrown failure, and a later lifecycle callback can retry.

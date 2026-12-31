@@ -28,6 +28,7 @@ import kotlin.time.measureTime
 object FeaturesLoader {
 
     private const val TAG = "FeaturesLoader"
+    private val SLOW_FEATURE_THRESHOLD = 5.milliseconds
 
     fun loadFeatures() {
         val allFeatures = FeaturesProvider.ALL_FEATURES
@@ -46,7 +47,12 @@ object FeaturesLoader {
                     "skipping ${allFeatures.size - featuresToStart.size} feature(s)",
             )
         }
-        val allDexItems = featuresToStart.filterIsInstance<IResolveDex>()
+
+        // Only load Dex cache for ApiFeatures / non-SwitchFeatures and enabled SwitchFeatures.
+        // Disabled SwitchFeatures will load after a restart when enabled.
+        val allDexItems = featuresToStart.filterIsInstance<IResolveDex>().filter { item ->
+            item !is SwitchFeature || item.isEnabled
+        }
 
         val outdatedItems = DexCacheManager.getOutdatedItems(allDexItems)
         val validItems = allDexItems - outdatedItems.toSet()
@@ -64,6 +70,10 @@ object FeaturesLoader {
 
         val elapsed = measureTime {
             featuresToStart.forEach { feature ->
+                if (feature is SwitchFeature && !feature.isEnabled) {
+                    return@forEach
+                }
+
                 val isBroken = feature is IResolveDex && allBrokenItems.contains(feature)
 
                 if (isBroken) {
@@ -71,7 +81,10 @@ object FeaturesLoader {
                     return@forEach
                 }
 
-                feature.startup()
+                val cost = measureTime { feature.startup() }
+                if (cost >= SLOW_FEATURE_THRESHOLD) {
+                    WeLogger.i(TAG, "slow startup: ${feature.technicalId} took $cost")
+                }
             }
         }
         WeLogger.i(TAG, "loading all features took $elapsed")

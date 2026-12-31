@@ -44,6 +44,9 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     override val nameRes = R.string.feature_we_settings_injector_name
     override val categoryIds = listOf(FeatureCategoryIds.API)
 
+    /** Set to true if you want typing "#wekit" in chat to open settings (adds a TextWatcher on every chat). */
+    private const val ENABLE_CHAT_COMMAND_ENTRY = false
+
     private val methodSetKey by dexMethod()
     private val methodSetTitle by dexMethod()
     private val methodGetKey by dexMethod()
@@ -121,39 +124,6 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
             usingEqStrings("MicroMsg.ResourceHelper", "get string, resId %d, but context is null")
         }
     }
-//    private val methodPluginHelperLaunchIntent by dexMethod(allowFailure = true) {
-//        matcher {
-//            usingEqStrings("MicroMsg.PluginHelper", "start activity, need try load plugin[%B], entry:%s", "start activity error, context is null")
-//        }
-//    }
-//    // FIXME: using multipleIndex here, might find the wrong class
-//    private val classIntentAction by dexClass(allowFailure = true, allowMultiple = true, multipleIndex = 1) {
-//        searchPackages("com.tencent.mm.plugin.setting.ui.setting_new.uic")
-//        matcher {
-//            addMethod {
-//                name = "<init>"
-//                usingEqStrings("activity")
-//            }
-//
-//            addMethod {
-//                name = "onCreate"
-//            }
-//
-//            addMethod {
-//                name = "onDestroy"
-//            }
-//
-//            addMethod {
-//                name = "onResume"
-//            }
-//
-//            superClass {
-//                superClass {
-//                    className = "com.tencent.mm.ui.component.UIComponent"
-//                }
-//            }
-//        }
-//    }
 
     private const val TAG = "WeSettingsInjector"
 
@@ -234,19 +204,27 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
             hookLauncherUi()
         }.onFailure { WeLogger.w(TAG, "failed to hook LauncherUI") }
 
-        WeChatInputBarApi.addListener(this)
+        if (ENABLE_CHAT_COMMAND_ENTRY) {
+            WeChatInputBarApi.addListener(this)
+        }
 
-        runCatching {
-            injectLegacy()
-        }.onFailure { WeLogger.w(TAG, "failed to inject into legacy settings") }
-
-        runCatching {
+        val modernInjected = runCatching {
             injectModern()
-        }.onFailure { WeLogger.w(TAG, "failed to inject into modern settings", it) }
+        }.onFailure {
+            WeLogger.w(TAG, "failed to inject into modern settings", it)
+        }.getOrDefault(false)
+
+        if (!modernInjected) {
+            runCatching {
+                injectLegacy()
+            }.onFailure { WeLogger.w(TAG, "failed to inject into legacy settings") }
+        }
     }
 
     override fun onDisable() {
-        WeChatInputBarApi.removeListener(this)
+        if (ENABLE_CHAT_COMMAND_ENTRY) {
+            WeChatInputBarApi.removeListener(this)
+        }
     }
 
     override fun onTextChanged(chatFooter: ChatFooter, text: String) {
@@ -344,10 +322,6 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
                 returnType { !it.isBuiltin }
             }.name
 
-            // non-play 8.0.69: C6, K6, Q6, w6, x6, z6, u6, W6, V6
-            // non-play 8.0.70: k7, r7, w7, g7, h7, j7, ...
-            // non-play 8.0.71: p7, w7, B7, l7, m7, o7, ...
-            // play 8.0.69 (3022): E6, N6, U6, A6, B6, D6, ...
             WeLogger.d(
                 TAG,
                 "resolved all method names: $mGetPageGroupItemClass, $mGetLevel, $mOnClick, $mGetKey, $mGetSettingLocation, $mGetNameResId, $mGetGroupNameResId, " +
@@ -356,11 +330,11 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
         }
     }
 
-    private fun injectModern() {
+    private fun injectModern(): Boolean {
         "${PackageNames.WECHAT}.plugin.setting.ui.setting_new.settings.SettingGroupMain".toClassOrNull()
             ?: run {
                 WeLogger.w(TAG, "modern settings class not found, skipping")
-                return
+                return false
             }
 
         resolveMethodNames()
@@ -395,6 +369,7 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
         }
 
         settingsManager.install()
+        return true
     }
 
     private fun hookLauncherUi() {
@@ -430,12 +405,4 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     fun openSettingsDialog(context: Context) {
         context.startActivity(Intent(context, SettingsActivity::class.java))
     }
-
-//    private class SettingsMenuItemClickListener(val context: Context) :
-//        MenuItem.OnMenuItemClickListener {
-//        override fun onMenuItemClick(p0: MenuItem): Boolean {
-//            openSettingsDialog(context)
-//            return true
-//        }
-//    }
 }
