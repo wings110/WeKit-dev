@@ -60,7 +60,7 @@ object AutoAddNearbyFriends : ClickableFeature(), IResolveDex {
 
             runCatching {
                 val controller = thisObject?.reflekt()?.firstField()?.get() ?: return@runCatching
-                val uiObj = controller.reflekt().firstField()?.get() ?: controller
+                val uiObj = controller.reflekt().firstField().get() ?: controller
                 val friends = uiObj.reflekt().firstField { type = List::class }.get() as? LinkedList<*>
                     ?: return@runCatching
 

@@ -212,12 +212,12 @@ object ModifyWalletBalanceDisplay : ClickableFeature(), IResolveDex {
                     val cellField = mallCellFieldCache.computeIfAbsent(arg0.javaClass) { clazz ->
                         clazz.reflekt().firstField { name = "i" }.self.apply { isAccessible = true }
                     }
-                    val cell = cellField.get(arg0)
+                    val cell = cellField.get(arg0) ?: return@hookBefore
                     val target = when (cell) {
                         "balance_cell" -> Target.BALANCE
                         "lqt_cell" -> Target.LQT
-                        else -> null
-                    } ?: return@hookBefore
+                        else -> return@hookBefore
+                    }
                     if (isEnabled(target)) {
                         val base = stableOriginal(thisObject as? View, target, original)
                         evaluateAmount(target, base)?.let { replacement ->
