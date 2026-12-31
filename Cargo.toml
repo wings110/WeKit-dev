@@ -1,5 +1,5 @@
 [workspace]
-members = ["app/src/main/rust/wekit-native/", "app/src/main/rust/wekit-llama/", "services/read-receipts", "wekit-zygisk/native/", "xtask"]
+members = ["app/src/main/rust/wekit-native/", "services/read-receipts", "wekit-zygisk/native/", "xtask"]
 resolver = "3"
 
 [profile.release]
@@ -13,5 +13,5 @@ panic = "abort"
 strip = "none"
 
 # llama.cpp matmul perf; workspace "z"/LTO defaults stay
-[profile.release.package.wekit-llama]
+
 opt-level = 3

@@ -34,8 +34,6 @@ miuix = "0.9.4-rc01"
 materialkolor = "5.0.1"
 markwon = "4.6.2"
 annotation = "1.10.0"
-mcp-server = "0.15.0"
-mcp-client = "0.15.0"
 jsoup = "1.23.2"
 room = "2.8.4"
 ktor = "3.5.2"
@@ -145,8 +143,6 @@ kotlinpoet-ksp = { module = "com.squareup:kotlinpoet-ksp", version.ref = "kotlin
 aboutlibraries-core = { module = "com.mikepenz:aboutlibraries-core", version.ref = "aboutlibraries" }
 aboutlibraries-compose-m3 = { module = "com.mikepenz:aboutlibraries-compose-m3", version.ref = "aboutlibraries" }
 
-mcp-server = { module = "io.modelcontextprotocol:kotlin-sdk-server", version.ref = "mcp-server" }
-mcp-client = { module = "io.modelcontextprotocol:kotlin-sdk-client", version.ref = "mcp-client" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 ktor-bom = { module = "io.ktor:ktor-bom", version.ref = "ktor" }

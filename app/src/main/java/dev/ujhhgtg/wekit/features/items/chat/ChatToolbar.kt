@@ -75,7 +75,6 @@ import com.composables.icons.materialsymbols.outlined.Music_note
 import com.composables.icons.materialsymbols.outlined.Photo_library
 import com.composables.icons.materialsymbols.outlined.Redeem
 import com.composables.icons.materialsymbols.outlined.Settings
-import com.composables.icons.materialsymbols.outlined.Smart_toy
 import com.composables.icons.materialsymbols.outlined.Video_chat
 import com.composables.icons.materialsymbols.outlined.Voice_chat
 import com.tencent.mm.pluginsdk.ui.chat.AppPanel
@@ -85,14 +84,12 @@ import dev.ujhhgtg.reflekt.utils.createInstance
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
 import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
-import dev.ujhhgtg.wekit.features.api.agent.WeAgentService
 import dev.ujhhgtg.wekit.features.api.core.WeMessageApi
 import dev.ujhhgtg.wekit.features.api.ui.WeChatInputBarMenuApi
 import dev.ujhhgtg.wekit.features.api.ui.WeCurrentConversationApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.items.chat.ChatToolbar.scheduleGridInitWatchdog
-import dev.ujhhgtg.wekit.features.items.system.agent.WeAgentOverlayController
 import dev.ujhhgtg.wekit.preferences.WePrefs
 import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
 import dev.ujhhgtg.wekit.ui.content.Button
@@ -162,10 +159,9 @@ object ChatToolbar : ClickableFeature(), IResolveDex {
         "音乐" to MaterialSymbols.Outlined.Music_note
     )
 
-    // 快捷回复 and WeAgent are wekit-injected items (not backed by a WeChat grid tool), so they
-    // live outside NAME_TO_ICON_MAP. Their icons are resolved via iconFor().
+    // 快捷回复 is a wekit-injected item (not backed by a WeChat grid tool), so it
+    // lives outside NAME_TO_ICON_MAP. Its icon is resolved via iconFor().
     private const val QUICK_REPLY_NAME = "快捷回复"
-    private const val WEAGENT_NAME = "WeAgent"
 
     private val methodAppPanelInitAppGrid by dexMethod {
         matcher {
@@ -307,7 +303,6 @@ object ChatToolbar : ClickableFeature(), IResolveDex {
 
     private fun iconFor(name: String): ImageVector = when (name) {
         QUICK_REPLY_NAME -> MaterialSymbols.Outlined.Chat
-        WEAGENT_NAME -> MaterialSymbols.Outlined.Smart_toy
         else -> NAME_TO_ICON_MAP.getValue(name)
     }
 
@@ -333,18 +328,15 @@ object ChatToolbar : ClickableFeature(), IResolveDex {
         "个人名片" -> R.string.chat_toolbar_tool_contact_card
         "音乐" -> R.string.chat_toolbar_tool_music
         QUICK_REPLY_NAME -> R.string.chat_toolbar_quick_reply
-        WEAGENT_NAME -> R.string.feature_we_agent_name
         else -> error("unsupported toolbar item: $name")
     }
 
     // Ensures every supported item is present while preserving the user's saved order. Legacy
-    // configs that predate quick replies get that item inserted first, and ones that predate the
-    // WeAgent entry get it inserted right before 快捷回复.
+    // configs that predate quick replies get that item inserted first.
     private fun normalizeOrder(order: List<String>): List<String> {
-        val supportedItems = setOf(QUICK_REPLY_NAME, WEAGENT_NAME) + NAME_TO_ICON_MAP.keys
+        val supportedItems = setOf(QUICK_REPLY_NAME) + NAME_TO_ICON_MAP.keys
         val result = order.filter { it in supportedItems }.distinct().toMutableList()
         if (QUICK_REPLY_NAME !in result) result.add(0, QUICK_REPLY_NAME)
-        if (WEAGENT_NAME !in result) result.add(result.indexOf(QUICK_REPLY_NAME), WEAGENT_NAME)
         NAME_TO_ICON_MAP.keys.forEach { if (it !in result) result.add(it) }
         return result
     }
@@ -537,13 +529,6 @@ object ChatToolbar : ClickableFeature(), IResolveDex {
                             val firstTool = tools[0].second
                             val orderList = normalizeOrder(itemsOrder.split(",").filter { it.isNotEmpty() })
                             val list = mutableListOf<Pair<String, () -> Unit>>()
-
-                            list.add(WEAGENT_NAME to {
-                                // The panel is a system overlay window, so it works from any
-                                // Activity — and stays reachable when the ball is disabled.
-                                WeAgentService.init()
-                                WeAgentOverlayController.openPanel()
-                            })
 
                             list.add(QUICK_REPLY_NAME to {
                                 showQuickReplyPicker(activity)

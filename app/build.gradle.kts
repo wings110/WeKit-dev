@@ -373,8 +373,6 @@ dependencies {
     implementation(libs.markwon.ext.tasklist)
     implementation(libs.markwon.html)
 
-    implementation(libs.mcp.server)
-    implementation(libs.mcp.client)
     implementation(libs.androidx.room.runtime)
     ksp(libs.androidx.room.compiler)
     implementation(platform(libs.ktor.bom))
