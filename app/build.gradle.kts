@@ -295,12 +295,6 @@ val generateScriptDepsDex = tasks.register<GenerateScriptDepsDexTask>("generateS
 
 // --- end tasks ---
 
-ksp {
-    // Room schema export for migration diffing
-    arg("room.schemaLocation", "$projectDir/schemas")
-    arg("room.generateKotlin", "true")
-}
-
 dependencies {
     implementation(project(":libs:python-runtime-api"))
     implementation(platform(libs.androidx.compose.bom))
@@ -373,19 +367,10 @@ dependencies {
     implementation(libs.markwon.ext.tasklist)
     implementation(libs.markwon.html)
 
-    implementation(libs.androidx.room.runtime)
-    ksp(libs.androidx.room.compiler)
     implementation(platform(libs.ktor.bom))
-    implementation(libs.ktor.server.cio)
-    implementation(libs.ktor.server.cors)
-    implementation(libs.ktor.server.auth)
-    implementation(libs.ktor.server.sse)
-    implementation(libs.ktor.server.content.negotiation)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)
     implementation(libs.ktor.client.websockets)
-    implementation(libs.ktor.serialization.kotlinx.json)
-    implementation(libs.jsch)
 
     implementation(libs.osmdroid.android)
 
