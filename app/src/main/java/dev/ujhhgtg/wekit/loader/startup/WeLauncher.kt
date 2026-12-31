@@ -17,20 +17,8 @@ import dev.ujhhgtg.wekit.utils.WeLogger
 
 object WeLauncher {
 
-    private val IGNORED_PROCESS_SUFFIXES = arrayOf(
-        ":opengl_detector",
-        ":patch",
-        ":hotpot..",
-        ":tools",
-    )
-
     fun init(context: Context) {
-        val processName = TargetProcesses.currentName
-        if (IGNORED_PROCESS_SUFFIXES.any { processName.endsWith(it) }) {
-            return
-        }
-
-        WeLogger.d(TAG, "loading in process name=$processName, type=${TargetProcesses.currentType}")
+        WeLogger.d(TAG, "loading in process name=${TargetProcesses.currentName}, type=${TargetProcesses.currentType}")
 
         ParcelableFixer.init()
 

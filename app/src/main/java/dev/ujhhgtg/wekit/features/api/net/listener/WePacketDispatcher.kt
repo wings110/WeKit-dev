@@ -31,18 +31,6 @@ object WePacketDispatcher : ApiFeature(), IResolveDex {
     private const val TAG = "WePacketDispatcher"
     private const val DEDUP_WINDOW_MS = 500L
     private const val MAX_RECENT_REQUESTS = 10
-    private val EMPTY_ARGS = emptyArray<Any?>()
-
-    /**
-     * Optional fast-path filters. Wire these from WePacketManager to avoid
-     * Protobuf toByteArray() and Proxy.newProxyInstance() on unmatched CGIs.
-     * When null, existing behavior is preserved (all packets inspected).
-     */
-    @Volatile
-    var requestUriFilter: ((uri: String, cgiId: Int) -> Boolean)? = null
-
-    @Volatile
-    var responseUriFilter: ((uri: String, cgiId: Int) -> Boolean)? = null
 
     private val classOnGYNetEnd by dexClass {
         searchPackages("com.tencent.mm.network")
@@ -219,23 +207,14 @@ object WePacketDispatcher : ApiFeature(), IResolveDex {
                     val cgiId = invokeNoArgCached(getTypeMethodCache, v0Var, "getType") as? Int
                         ?: return@hookBefore
 
-                    val reqFilter = requestUriFilter
-                    val respFilter = responseUriFilter
-                    val needReq = reqFilter == null || reqFilter(uri, cgiId)
-                    val needResp = respFilter == null || respFilter(uri, cgiId)
-                    if (!needReq && !needResp) return@hookBefore
-
-                    if (needReq) {
-                        try {
-                            tryTamperRequest(v0Var, uri, cgiId)
-                        } catch (_: NoSuchElementException) {
-                            // ignored; toByteArray might not exist since a might be Integer
-                        } catch (e: Exception) {
-                            WeLogger.e(TAG, "failed to tamper request", e)
-                        }
+                    try {
+                        tryTamperRequest(v0Var, uri, cgiId)
+                    } catch (_: NoSuchElementException) {
+                        // ignored; toByteArray might not exist since a might be Integer
+                    } catch (e: Exception) {
+                        WeLogger.e(TAG, "failed to tamper request", e)
                     }
 
-                    if (!needResp) return@hookBefore
                     if (Proxy.isProxyClass(originalCallback.javaClass)) return@hookBefore
 
                     args[2] = Proxy.newProxyInstance(
@@ -302,7 +281,7 @@ object WePacketDispatcher : ApiFeature(), IResolveDex {
 
                         return@newProxyInstance method.invoke(
                             originalCallback,
-                            *(proxyArgs ?: EMPTY_ARGS)
+                            *(proxyArgs ?: emptyArray())
                         )
                     }
                 }

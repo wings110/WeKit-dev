@@ -14,8 +14,6 @@ import dev.ujhhgtg.wekit.extensions.PackFs
 import dev.ujhhgtg.wekit.loader.startup.StartupInfo
 import dev.ujhhgtg.wekit.utils.WeLogger
 import java.io.File
-import java.util.Collections
-import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 class InjectionHandle constructor(
@@ -32,55 +30,19 @@ object ResourcesInjector {
         "Cannot modify resource loaders of ResourcesImpl not registered with ResourcesManager"
     private val handles = ConcurrentHashMap<String, InjectionHandle>()
 
-    private data class ModuleKey(val path: String, val lastModified: Long, val length: Long)
-
-    @Volatile
-    private var cachedModuleKey: ModuleKey? = null
-
-    @Volatile
-    private var cachedModuleSha: String? = null
-
-    @Volatile
-    private var cachedModuleCanonical: File? = null
-
-    private val injectedModuleResources =
-        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Resources, Boolean>()))
-
     fun injectModuleRes(resources: Resources?) {
         resources ?: return
-        if (injectedModuleResources.contains(resources)) return
-        if (hasModuleRes(resources)) {
-            injectedModuleResources.add(resources)
-            return
-        }
+        if (hasModuleRes(resources)) return
 
         val moduleFile = File(StartupInfo.modulePath)
-        val (canonical, sha) = getOrComputeModuleMeta(moduleFile)
-        runCatching { injectApk(resources, canonical, expectedSha256 = sha) }
-            .onFailure { logInjectionFailure(canonical.absolutePath, it, 0) }
+        runCatching { injectApk(resources, moduleFile) }
+            .onFailure { logInjectionFailure(moduleFile.absolutePath, it, 0) }
 
         if (hasModuleRes(resources)) {
-            injectedModuleResources.add(resources)
             WeLogger.d(TAG, "successfully injected module resources")
         } else {
             WeLogger.e(TAG, "failed to inject module resources")
         }
-    }
-
-    private fun getOrComputeModuleMeta(moduleFile: File): Pair<File, String> {
-        val key = ModuleKey(moduleFile.absolutePath, moduleFile.lastModified(), moduleFile.length())
-        val cachedKey = cachedModuleKey
-        val cachedSha = cachedModuleSha
-        val cachedCanonical = cachedModuleCanonical
-        if (cachedKey == key && cachedSha != null && cachedCanonical != null) {
-            return cachedCanonical to cachedSha
-        }
-        val canonical = moduleFile.canonicalFile
-        val sha = PackFs.sha256(canonical)
-        cachedModuleKey = key
-        cachedModuleSha = sha
-        cachedModuleCanonical = canonical
-        return canonical to sha
     }
 
     private fun hasModuleRes(resources: Resources): Boolean = try {

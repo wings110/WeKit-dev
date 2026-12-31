@@ -238,18 +238,7 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     }
 
     override fun onEnable() {
-        // 小程序子进程只 Hook 明确用于非主进程的开关方法，降低冷启动开销
-        if (!TargetProcesses.isInMain) {
-            try {
-                registerUnhook(methodMultiFloatBallModeNonMain.method.hookDirectly(returnFalseCallback))
-                WeLogger.i(TAG, "Hooked non-main float ball switch -> false")
-            } catch (e: Throwable) {
-                WeLogger.w(TAG, "Failed to hook non-main float ball switch", e)
-            }
-            return
-        }
-
-        // 1. 主进程开关 Hook
+        // 1. 主进程与小程序子进程均需要的开关 Hook
         try {
             registerUnhook(methodFloatBallNewStyle.method.hookDirectly(returnFalseCallback))
             registerUnhook(methodMultiFloatBallMode.method.hookDirectly(returnFalseCallback))
@@ -262,6 +251,8 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
 
         // 2. 以下仅微信主进程存在
+        if (!TargetProcesses.isInMain) return
+
         try {
             val showMethod = methodMultiTaskUicShowPanel.method
             val enableSlideMethod = methodMultiTaskUicEnableSlide.method
@@ -273,15 +264,9 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             }
             val uicClass = showMethod.declaringClass
 
-            // 过滤掉基础类型与系统/Kotlin 类，减少无效反射扫描
+            // 按类型动态定位面板和入口图标字段
             val foundPanelField = uicClass.declaredFields.firstOrNull { field ->
-                val t = field.type
-                if (t.isPrimitive || t.isArray) return@firstOrNull false
-                val n = t.name
-                if (n.startsWith("java.") || n.startsWith("android.") || n.startsWith("kotlin.")) {
-                    return@firstOrNull false
-                }
-                t.methods.any { it.name == "setCanSlide" && it.parameterTypes.size == 1 }
+                field.type.methods.any { it.name == "setCanSlide" && it.parameterTypes.size == 1 }
             }?.apply { isAccessible = true }
                 ?: error("panelField (with setCanSlide) not found in $CLASS_MULTITASK_UIC")
 
