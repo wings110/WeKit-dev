@@ -238,27 +238,14 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     }
 
     override fun onEnable() {
-        if (!TargetProcesses.isInMain) {
-            // 小程序（APPBRAND）进程精简：只 Hook 非主进程实际会调用的 2 个开关方法
-            // (methodMultiFloatBallMode 仅主进程写 MMKV，子进程不调用)
-            try {
-                registerUnhook(methodFloatBallNewStyle.method.hookDirectly(returnFalseCallback))
-                registerUnhook(methodMultiFloatBallModeNonMain.method.hookDirectly(returnFalseCallback))
-                WeLogger.i(TAG, "Hooked float ball switch methods (appbrand) -> false")
-            } catch (e: Throwable) {
-                WeLogger.w(TAG, "Failed to hook float ball switch methods (appbrand)", e)
-            }
-            return
-        }
-
-        // 1. 主进程完整 Hook 所有开关方法（同时写入 MMKV 供子进程读取）
+        // 1. 主进程与小程序子进程均需要的开关 Hook（防止小程序菜单变为「星标」而非旧版「浮窗」）
         try {
             registerUnhook(methodFloatBallNewStyle.method.hookDirectly(returnFalseCallback))
             registerUnhook(methodMultiFloatBallMode.method.hookDirectly(returnFalseCallback))
             registerUnhook(methodMultiFloatBallModeNonMain.method.hookDirectly(returnFalseCallback))
             registerUnhook(methodMultiTaskStarMigration.method.hookDirectly(returnFalseCallback))
             registerUnhook(methodMultiTaskServiceHk.method.hookDirectly(returnFalseCallback))
-            WeLogger.i(TAG, "Hooked float ball switch methods (main) -> false")
+            WeLogger.i(TAG, "Hooked float ball switch methods -> false")
         } catch (e: Throwable) {
             WeLogger.w(TAG, "Failed to hook float ball switch methods", e)
         }

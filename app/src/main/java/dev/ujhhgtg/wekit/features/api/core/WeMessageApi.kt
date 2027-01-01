@@ -245,11 +245,13 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         }
     }
     val methodMsgInfoStorageInsertMessage by dexMethod {
+        searchPackages("com.tencent.mm.storage")
         matcher {
-            declaredClass(classMsgInfoStorage.data.name)
+            usingEqStrings("MicroMsg.MsgInfoStorage", "protect:c2c msg should not here")
             returnType = "long"
+            paramCount(3)
             paramTypes(
-                classMsgInfo.data.name,
+                null,
                 "boolean",
                 "boolean"
             )
@@ -809,7 +811,9 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         val msgInfo = convertMsgInfoInstanceFromContentValues(values)
         methodMsgInfoStorageInsertMessage.method.invoke(
             WeServiceApi.msgInfoStorage,
-            msgInfo
+            msgInfo,
+            false,
+            true
         )
     }
 
