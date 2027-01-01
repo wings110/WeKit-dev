@@ -11,6 +11,7 @@ import dev.ujhhgtg.wekit.utils.TargetProcess
 import dev.ujhhgtg.wekit.utils.TargetProcesses
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.hookDirectly
+import org.luckypray.dexkit.DexKitBridge
 
 object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     override val technicalId = "恢复旧版浮窗样式"
@@ -80,20 +81,33 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
-    // 4. StarMigrationService (kj2.p1#Qk)：统一控制 HomeUI 显示/点击 与 MultiTaskUIC 右滑拦截
-    private val methodStarMigrationHasShownEdu by dexMethod {
-        matcher {
-            declaredClass {
-                usingStrings("MicroMsg.Fav.StarMigration.Service", "prepareOnAccountInit")
-            }
-            paramCount(0)
-            returnType(Boolean::class.javaPrimitiveType!!)
-            addInvoke {
-                paramCount(2)
+    // 4. StarMigrationService (kj2.p1#Qk)：通过 resolveDex 动态精准匹配，零硬编码混淆名
+    private val methodStarMigrationHasShownEdu by dexMethod()
+
+    override fun resolveDex(dexKit: DexKitBridge) {
+        val candidates = dexKit.findMethod {
+            matcher {
+                declaredClass {
+                    usingStrings("MicroMsg.Fav.StarMigration.Service", "prepareOnAccountInit")
+                }
+                paramCount(0)
                 returnType(Boolean::class.javaPrimitiveType!!)
-                declaredClass = "com.tencent.mm.storage.o3"
+                addInvoke {
+                    paramCount(2)
+                    returnType(Boolean::class.javaPrimitiveType!!)
+                    declaredClass = "com.tencent.mm.storage.o3"
+                }
             }
         }
+
+        // 在 Qk / Sk / Xk 中，Qk 是唯一没有字符串、且仅调用 Mk() 与 o3.q()（invokes.size == 2）的方法
+        val target = candidates.singleOrNull { m ->
+            m.usingStrings.isEmpty() && m.invokes.size == 2
+        } ?: error(
+            "StarMigrationService#hasShownEdu match failed, candidates=${candidates.map { "${it.className}::${it.methodName}(strings=${it.usingStrings.size}, invokes=${it.invokes.size})" }}"
+        )
+
+        methodStarMigrationHasShownEdu.setDescriptor(target)
     }
 
     private val returnFalseCallback = object : HookCallback() {
