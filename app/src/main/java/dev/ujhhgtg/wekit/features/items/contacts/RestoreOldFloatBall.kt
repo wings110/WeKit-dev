@@ -165,6 +165,18 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
+    // 面板状态切换回调（对应 MultiTaskUIC.c4(View, State, State)）
+    private val panelStateChangedCallback = object : HookCallback() {
+        override fun afterHookedMethod(param: HookParam) {
+            val uic = param.thisObject ?: return
+            val prev = param.args.getOrNull(1)
+            val next = param.args.getOrNull(2)
+            if (prev != next) {
+                syncSlideAndDots(uic)
+            }
+        }
+    }
+
     private fun syncSlideAndDots(uic: Any) {
         try {
             val panelObj = panelField?.get(uic) ?: return
@@ -245,9 +257,15 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             }
             val uicClass = showMethod.declaringClass
 
-            // 按类型动态定位面板和入口图标字段（无混淆名硬编码）
+            // 过滤掉基础类型与系统/Kotlin 类，减少无效反射扫描
             val foundPanelField = uicClass.declaredFields.firstOrNull { field ->
-                field.type.methods.any { it.name == "setCanSlide" && it.parameterTypes.size == 1 }
+                val t = field.type
+                if (t.isPrimitive || t.isArray) return@firstOrNull false
+                val n = t.name
+                if (n.startsWith("java.") || n.startsWith("android.") || n.startsWith("kotlin.")) {
+                    return@firstOrNull false
+                }
+                t.methods.any { it.name == "setCanSlide" && it.parameterTypes.size == 1 }
             }?.apply { isAccessible = true }
                 ?: error("panelField (with setCanSlide) not found in $CLASS_MULTITASK_UIC")
 
@@ -266,6 +284,18 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             hasCardsMethod = cardsMethod
 
             registerUnhook(enableSlideMethod.hookDirectly(enableSlideCallback))
+
+            // 按签名动态定位状态切换方法 c4(View, prevState, newState)（无混淆名硬编码）
+            val stateChangedMethod = uicClass.declaredMethods.firstOrNull { m ->
+                m.parameterTypes.size == 3 &&
+                    m.parameterTypes[0] == View::class.java &&
+                    m.parameterTypes[1].isEnum &&
+                    m.parameterTypes[2] == m.parameterTypes[1] &&
+                    m.returnType == Void.TYPE
+            }
+            if (stateChangedMethod != null) {
+                registerUnhook(stateChangedMethod.hookDirectly(panelStateChangedCallback))
+            }
 
             WeLogger.i(TAG, "Hooked MultiTaskUIC dynamically (main process, zero hardcode)")
         } catch (e: Throwable) {
