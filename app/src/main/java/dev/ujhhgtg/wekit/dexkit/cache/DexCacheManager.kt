@@ -1,8 +1,5 @@
 package dev.ujhhgtg.wekit.dexkit.cache
 
-import dev.ujhhgtg.wekit.utils.fs.moveReplacing
-import kotlin.io.path.createDirectories
-import kotlin.io.path.moveTo
 import dev.ujhhgtg.wekit.constants.Preferences
 import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
 import dev.ujhhgtg.wekit.features.core.BaseFeature
@@ -13,8 +10,7 @@ import dev.ujhhgtg.wekit.utils.fs.createDirsSafe
 import dev.ujhhgtg.wekit.utils.unreachable
 import org.json.JSONObject
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.div
 import kotlin.io.path.exists
@@ -40,6 +36,9 @@ object DexCacheManager {
         (KnownPaths.moduleData / CACHE_DIR_NAME).createDirsSafe()
     }
 
+    // 内存缓存：避免 isItemCacheValid 与 loadItemCache 在启动阶段重复读盘和解析同一个 JSON
+    private val jsonCache = ConcurrentHashMap<String, JSONObject>()
+
     fun init(currentVer: String) {
         val cachedVer = WePrefs.getString(KEY_HOST_VERSION)
         if (cachedVer != currentVer) {
@@ -52,25 +51,26 @@ object DexCacheManager {
         WePrefs.putString(KEY_HOST_VERSION, currentVer)
     }
 
+    private fun readJsonCached(technicalId: String): JSONObject? {
+        jsonCache[technicalId]?.let { return it }
+        val cacheFile = getCacheFile(technicalId)
+        if (!cacheFile.exists()) return null
+        val json = JSONObject(cacheFile.readText())
+        jsonCache[technicalId] = json
+        return json
+    }
+
     /**
      * 检查 Feature 的缓存是否完整有效。
-     *
-     * 有效条件：
-     * 1. 缓存文件存在
-     * 2. methodHash 匹配（检测代码变化）
-     * 3. [item] 的每个委托 key 都有非空值
      */
     fun isItemCacheValid(item: IResolveDex): Boolean {
         if (item !is BaseFeature) unreachable()
 
-        val cacheFile = getCacheFile(item.technicalId)
-        if (!cacheFile.exists()) {
-            WeLogger.d(TAG, "cache not found for ${item.technicalId}")
-            return false
-        }
-
         return try {
-            val json = JSONObject(cacheFile.readText())
+            val json = readJsonCached(item.technicalId) ?: run {
+                WeLogger.d(TAG, "cache not found for ${item.technicalId}")
+                return false
+            }
 
             val cachedHash = json.optString("methodHash", "")
             val currentHash = methodHash(item)
@@ -92,6 +92,7 @@ object DexCacheManager {
 
             true
         } catch (e: Exception) {
+            jsonCache.remove(item.technicalId)
             WeLogger.e(TAG, "failed to read cache for: ${item.technicalPath}", e)
             false
         }
@@ -99,7 +100,6 @@ object DexCacheManager {
 
     /**
      * 将 [item] 所有委托的当前描述符持久化到缓存文件。
-     * 数据来自 [IResolveDex.collectDescriptors]。
      */
     fun saveItemCache(item: IResolveDex) {
         if (item !is BaseFeature) {
@@ -117,8 +117,10 @@ object DexCacheManager {
             }
 
             cacheFile.writeText(json.toString(2))
+            jsonCache[item.technicalId] = json
             WeLogger.d(TAG, "cache saved for: ${item.technicalPath}")
         } catch (e: Exception) {
+            jsonCache.remove(item.technicalId)
             WeLogger.e(TAG, "failed to save cache for: ${item.technicalPath}", e)
             throw e
         }
@@ -126,34 +128,33 @@ object DexCacheManager {
 
     /**
      * 从缓存文件加载原始 Map（不包含元数据 key）。
-     * 由 [IResolveDex.loadFromCache] 消费，后者负责逐委托分发。
      */
     fun loadItemCache(item: IResolveDex): Map<String, Any>? {
         if (item !is BaseFeature) {
             error("item is not BaseFeature")
         }
 
-        val cacheFile = getCacheFile(item.technicalId)
-        if (!cacheFile.exists()) return null
-
         return try {
-            val json = JSONObject(cacheFile.readText())
+            val json = readJsonCached(item.technicalId) ?: return null
             buildMap {
                 for (key in json.keys()) {
                     if (key !in META_KEYS) put(key, json.get(key))
                 }
             }
         } catch (e: Exception) {
+            jsonCache.remove(item.technicalId)
             WeLogger.e(TAG, "failed to load cache for: ${item.technicalPath}", e)
             null
         }
     }
 
     fun deleteCache(path: String) {
+        jsonCache.remove(path)
         getCacheFile(path).deleteIfExists()
     }
 
     fun clearAllCache() {
+        jsonCache.clear()
         cacheDir.listDirectoryEntries().forEach { path ->
             path.deleteIfExists()
         }
@@ -162,7 +163,6 @@ object DexCacheManager {
 
     fun getOutdatedItems(items: List<IResolveDex>): List<IResolveDex> =
         items.filter { !isItemCacheValid(it) }
-
 
     // ---------------------------------------------------------------------------
 
@@ -176,7 +176,6 @@ object DexCacheManager {
 
     /**
      * 获取 resolveDex 方法编译时生成的哈希，用于检测实现变化。
-     * 以 technicalId 为 key，与宿主 R8 混淆后的类名解耦。
      */
     fun methodHash(item: IResolveDex): String {
         val hash = GeneratedMethodHashes.HASHES[(item as BaseFeature).technicalId]
@@ -185,4 +184,3 @@ object DexCacheManager {
         return hash
     }
 }
-

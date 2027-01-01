@@ -29,6 +29,8 @@ object ResourcesInjector {
     private const val UNREGISTERED_RESOURCES_ERROR =
         "Cannot modify resource loaders of ResourcesImpl not registered with ResourcesManager"
     private val handles = ConcurrentHashMap<String, InjectionHandle>()
+    // 缓存文件指纹(path:lastModified:length) -> sha256，避免同一进程多次注入时反复全量读取 APK 计算哈希
+    private val sha256Cache = ConcurrentHashMap<String, String>()
 
     fun injectModuleRes(resources: Resources?) {
         resources ?: return
@@ -55,7 +57,7 @@ object ResourcesInjector {
     fun injectApk(resources: Resources, apk: File, expectedSha256: String? = null): InjectionHandle {
         val canonical = apk.canonicalFile
         require(canonical.isFile && canonical.canRead()) { "APK is not readable: $canonical" }
-        val sha256 = expectedSha256 ?: PackFs.sha256(canonical)
+        val sha256 = expectedSha256 ?: resolveSha256Cached(canonical)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return injectResLt30(resources, canonical, sha256)
         }
@@ -72,6 +74,11 @@ object ResourcesInjector {
             }
         }
         return handle
+    }
+
+    private fun resolveSha256Cached(canonical: File): String {
+        val statKey = "${canonical.absolutePath}:${canonical.lastModified()}:${canonical.length()}"
+        return sha256Cache[statKey] ?: PackFs.sha256(canonical).also { sha256Cache[statKey] = it }
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
