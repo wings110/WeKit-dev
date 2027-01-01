@@ -93,8 +93,6 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
                 returnType(Boolean::class.javaPrimitiveType!!)
                 declaredClass = "com.tencent.mm.storage.o3"
             }
-            // 排除 Sk()（Sk 会调用本类的 Rk()，而 Qk 不会）
-            invokeCount = 2
         }
     }
 
