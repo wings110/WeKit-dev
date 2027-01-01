@@ -11,7 +11,3 @@ panic = "abort"
 
 [profile.release.package.wekit-zygisk]
 strip = "none"
-
-# llama.cpp matmul perf; workspace "z"/LTO defaults stay
-
-opt-level = 3

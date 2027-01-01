@@ -103,17 +103,15 @@ jobs:
 
       - name: Validate build tools, DEX reader, and i18n catalogs
         run: |
-          # 用 check 代替 test 做编译门禁,显著更快;真正的测试留给后续步骤或专门的 job
-          cargo check -p xtask --bin xtask
           cargo test -p xtask --bin xtask
           cargo check -p wekit-zygisk --lib
           ./x i18n-check
 
-      # 无论 PR 还是 Push 都只构建未签名版本
+      # 无论 PR 还是 Push 都只构建未签名版本（仅 standard 变体）
       - name: Build Release (Unsigned)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./x build --release
+        run: ./x build --release --flavor standard
 
       - name: Collect APKs
         run: |
@@ -122,7 +120,7 @@ jobs:
 
           BRANCH_NAME="${GITHUB_REF_NAME//\//-}"
           BUILD_TIME=$(TZ='Asia/Shanghai' date +%Y%m%d-%H%M)
-          for flavor in standard legacy; do
+          for flavor in standard; do
             apk="app/build/outputs/apk/$flavor/release/app-$flavor-release.apk"
             python3 .github/scripts/verify-dual-apk.py --check-installer "$apk"
             WEKIT_TEST_APK="$GITHUB_WORKSPACE/$apk" cargo test -p wekit-zygisk --lib apk::tests::reads_built_apk -- --ignored
@@ -694,51 +692,3 @@ jobs:
               gh release delete-asset Extensions --repo ${{ github.repository }} "$published_asset" --yes
             fi
           done <<< "$published_assets"
-
-  release-ci:
-    needs: build
-    runs-on: ubuntu-latest
-    # build 里已经直接把 APK 传到 CI Release 了；这里仅保留一个轻量的收尾 job，
-    # 用于确保 CI Release 存在并刷新 notes。若不需要可直接删除。
-    if: ${{ always() && needs.build.result == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) }}
-    permissions:
-      contents: write
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Ensure CI release exists
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH_NAME: ${{ github.ref_name }}
-          COMMIT_SHA: ${{ github.sha }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-        run: |
-          {
-            echo "本 Release 始终包含最新的 CI 构建产物, 便于未登录 GitHub 的用户下载模块或模块内置更新器更新"
-            echo ""
-            BUILD_TIME_HUMAN=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S CST')
-            echo "构建分支: \`${BRANCH_NAME}\`"
-            echo "构建时间: \`${BUILD_TIME_HUMAN}\`"
-            echo "提交 SHA: \`${COMMIT_SHA}\`"
-            echo ""
-            echo "提交消息:"
-            echo '```'
-            echo "${COMMIT_MESSAGE}"
-            echo '```'
-          } > "$RUNNER_TEMP/ci-notes.md"
-
-          if gh release view CI --repo ${{ github.repository }} >/dev/null 2>&1; then
-            gh release edit CI \
-              --repo ${{ github.repository }} \
-              --title "CI" \
-              --notes-file "$RUNNER_TEMP/ci-notes.md"
-          else
-            gh release create CI \
-              --repo ${{ github.repository }} \
-              --title "CI" \
-              --notes-file "$RUNNER_TEMP/ci-notes.md"
-          fi

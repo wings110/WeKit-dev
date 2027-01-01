@@ -125,6 +125,8 @@ android {
         }
 
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
             optimization.enable = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = signingConfigs.getByName(if (foundKeystore) "release" else "debug")
