@@ -1,12 +1,10 @@
 package dev.ujhhgtg.wekit.features.api.ui
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
-import com.tencent.mm.plugin.setting.ui.setting.SettingsUI
 import com.tencent.mm.plugin.setting.ui.setting_new.base.BaseSettingPrefUI
 import com.tencent.mm.plugin.setting.ui.setting_new.base.BaseSettingUI
 import com.tencent.mm.plugin.setting.ui.setting_new.settings.SettingAdditionHeaderSearch
@@ -15,7 +13,6 @@ import com.tencent.mm.plugin.setting.ui.setting_new.settings.SettingGroupMain
 import com.tencent.mm.plugin.setting.ui.setting_new.settings.SettingGroupPersonalInfo
 import com.tencent.mm.pluginsdk.ui.chat.ChatFooter
 import com.tencent.mm.ui.LauncherUI
-import com.tencent.mm.ui.base.preference.IconPreference
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.isBuiltin
 import dev.ujhhgtg.reflekt.utils.toClassOrNull
@@ -35,7 +32,6 @@ import dev.ujhhgtg.wekit.utils.HostInfo
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.reflection.bool
 import dev.ujhhgtg.wekit.utils.reflection.int
-import org.luckypray.dexkit.DexKitBridge
 import java.lang.reflect.Modifier
 
 object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputBarListener {
@@ -43,11 +39,6 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     override val technicalId = "设置模块入口"
     override val nameRes = R.string.feature_we_settings_injector_name
     override val categoryIds = listOf(FeatureCategoryIds.API)
-
-    private val methodSetKey by dexMethod()
-    private val methodSetTitle by dexMethod()
-    private val methodGetKey by dexMethod()
-    private val methodAddPref by dexMethod()
 
     // modern method
     private val classSettingItemClassesProvider by dexClass(allowFailure = true) {
@@ -121,113 +112,8 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
             usingEqStrings("MicroMsg.ResourceHelper", "get string, resId %d, but context is null")
         }
     }
-//    private val methodPluginHelperLaunchIntent by dexMethod(allowFailure = true) {
-//        matcher {
-//            usingEqStrings("MicroMsg.PluginHelper", "start activity, need try load plugin[%B], entry:%s", "start activity error, context is null")
-//        }
-//    }
-//    // FIXME: using multipleIndex here, might find the wrong class
-//    private val classIntentAction by dexClass(allowFailure = true, allowMultiple = true, multipleIndex = 1) {
-//        searchPackages("com.tencent.mm.plugin.setting.ui.setting_new.uic")
-//        matcher {
-//            addMethod {
-//                name = "<init>"
-//                usingEqStrings("activity")
-//            }
-//
-//            addMethod {
-//                name = "onCreate"
-//            }
-//
-//            addMethod {
-//                name = "onDestroy"
-//            }
-//
-//            addMethod {
-//                name = "onResume"
-//            }
-//
-//            superClass {
-//                superClass {
-//                    className = "com.tencent.mm.ui.component.UIComponent"
-//                }
-//            }
-//        }
-//    }
 
     private const val TAG = "WeSettingsInjector"
-
-    private const val PREFS_KEY = "wekit_settings_entry"
-    private const val PREFERENCE_CLASS_NAME = "com.tencent.mm.ui.base.preference.Preference"
-
-    @SuppressLint("NonUniqueDexKitData")
-    override fun resolveDex(dexKit: DexKitBridge) {
-        val prefClass = dexKit.findClass {
-            matcher { className = PREFERENCE_CLASS_NAME }
-        }.single()
-
-        methodSetKey.find(dexKit, allowMultiple = true) {
-            searchPackages("com.tencent.mm.ui.base.preference")
-            matcher {
-                declaredClass = PREFERENCE_CLASS_NAME
-                returnType = "void"
-                paramTypes("java.lang.String")
-                usingStrings("Preference")
-            }
-        }
-
-        val setTitleCandidates = prefClass.findMethod {
-            matcher {
-                returnType = "void"
-                paramTypes("java.lang.CharSequence")
-            }
-        }
-        if (setTitleCandidates.isNotEmpty()) {
-            methodSetTitle.setDescriptor(setTitleCandidates.last())
-        }
-
-        val getKeyCandidates = prefClass.findMethod {
-            matcher {
-                paramCount = 0
-                returnType = "java.lang.String"
-            }
-        }
-
-        val targetGetKey = getKeyCandidates.firstOrNull { it.name != "toString" }
-
-        if (targetGetKey != null) {
-            methodGetKey.setDescriptor(targetGetKey)
-        }
-
-        val adapterClass = dexKit.findClass {
-            searchPackages("com.tencent.mm.ui.base.preference")
-            matcher {
-                superClass = "android.widget.BaseAdapter"
-                methods {
-                    add {
-                        modifiers = Modifier.PUBLIC
-                        name = "getView"
-                        paramCount = 3
-                    }
-                    add {
-                        name = "<init>"
-                        paramCount = 3
-                    }
-                }
-            }
-        }.singleOrNull()
-
-        if (adapterClass != null) {
-            methodAddPref.find(dexKit, allowMultiple = true) {
-                searchPackages("com.tencent.mm.ui.base.preference")
-                matcher {
-                    declaredClass = adapterClass.name
-                    paramTypes(PREFERENCE_CLASS_NAME, "int")
-                    returnType = "void"
-                }
-            }
-        }
-    }
 
     override fun onEnable() {
         runCatching {
@@ -235,10 +121,6 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
         }.onFailure { WeLogger.w(TAG, "failed to hook LauncherUI") }
 
         WeChatInputBarApi.addListener(this)
-
-        runCatching {
-            injectLegacy()
-        }.onFailure { WeLogger.w(TAG, "failed to inject into legacy settings") }
 
         runCatching {
             injectModern()
@@ -253,59 +135,6 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
         if (text != "#wekit") return
         chatFooter.lastText = ""
         openSettingsDialog(chatFooter.context)
-    }
-
-    private fun injectLegacy() {
-        val clsSettingsUi = "${PackageNames.WECHAT}.plugin.setting.ui.setting.SettingsUI"
-            .toClassOrNull() ?: run {
-            WeLogger.w(TAG, "legacy settings class not found, skipping")
-            return
-        }
-
-        clsSettingsUi.reflekt().firstMethod {
-            name = "initView"
-            parameterCount = 0
-        }.hookAfter {
-            val context = thisObject as SettingsUI
-
-            try {
-                val prefInstance = IconPreference(context)
-
-                methodSetKey.method.invoke(prefInstance, PREFS_KEY)
-                val localizedContext = LocalizedContextFactory.create(
-                    context,
-                    WeKitLocaleController.resolvedLocale,
-                    LocaleResourceMode.InjectedHost,
-                )
-                methodSetTitle.method.invoke(
-                    prefInstance,
-                    localizedContext.getString(R.string.noncompose_wekit_settings_entry),
-                )
-
-                val prefScreen = context.reflekt().invokeMethod("getPreferenceScreen", superclass = true)
-
-                methodAddPref.method.invoke(prefScreen, prefInstance, 0)
-
-            } catch (e: Throwable) {
-                WeLogger.e(TAG, "failed to insert pref item", e)
-            }
-        }
-
-        clsSettingsUi.reflekt().firstMethod { name = "onPreferenceTreeClick" }
-            .hookBefore {
-                if (args.size < 2) return@hookBefore
-                val preference = args[1] ?: return@hookBefore
-
-                val key = methodGetKey.method.invoke(preference) as? String
-
-                if (PREFS_KEY == key) {
-                    val activity = thisObject as Activity
-
-                    openSettingsDialog(activity)
-
-                    result = true
-                }
-            }
     }
 
     private lateinit var mGetPageGroupItemClass: String
@@ -430,12 +259,4 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     fun openSettingsDialog(context: Context) {
         context.startActivity(Intent(context, SettingsActivity::class.java))
     }
-
-//    private class SettingsMenuItemClickListener(val context: Context) :
-//        MenuItem.OnMenuItemClickListener {
-//        override fun onMenuItemClick(p0: MenuItem): Boolean {
-//            openSettingsDialog(context)
-//            return true
-//        }
-//    }
 }

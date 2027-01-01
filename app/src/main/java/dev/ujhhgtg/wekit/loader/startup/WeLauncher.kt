@@ -28,10 +28,11 @@ object WeLauncher {
         )
 
         val appContext = context.applicationContext ?: context
-        ResourcesInjector.injectModuleRes(appContext.resources)
-        WeKitLocaleController.initializeInjectedHost(HostInfo.application)
 
+        // 仅在主进程注入模块资源与多语言上下文，避免 appbrand / xweb / support 等子进程开销
         if (TargetProcesses.isInMain) {
+            ResourcesInjector.injectModuleRes(appContext.resources)
+            WeKitLocaleController.initializeInjectedHost(HostInfo.application)
             ActivityProxy.init(appContext)
 
             val prefs =

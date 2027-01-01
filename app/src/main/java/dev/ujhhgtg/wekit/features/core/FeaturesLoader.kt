@@ -30,20 +30,28 @@ object FeaturesLoader {
     private const val TAG = "FeaturesLoader"
 
     fun loadFeatures() {
-        val allFeatures = FeaturesProvider.ALL_FEATURES
-        allFeatures.filterIsInstance<SwitchFeature>().forEach(SwitchFeature::loadPersistedState)
+        // 提前按当前进程类型过滤，避免子进程遍历无关功能与读取无效 DexCache
+        val processFeatures = FeaturesProvider.ALL_FEATURES.filter { feature ->
+            TargetProcesses.currentType in feature.targetProcesses
+        }
+        if (processFeatures.isEmpty()) {
+            WeLogger.d(TAG, "no features target process ${TargetProcesses.currentType}, skipping")
+            return
+        }
+
+        processFeatures.filterIsInstance<SwitchFeature>().forEach(SwitchFeature::loadPersistedState)
 
         val safeMode = SafeMode.isEnabled
         val featuresToStart = if (safeMode) {
-            allFeatures.filterIsInstance<ApiFeature>()
+            processFeatures.filterIsInstance<ApiFeature>()
         } else {
-            allFeatures
+            processFeatures
         }
         if (safeMode) {
             WeLogger.i(
                 TAG,
                 "safe mode active: loading only ${featuresToStart.size} ApiFeature(s), " +
-                    "skipping ${allFeatures.size - featuresToStart.size} feature(s)",
+                    "skipping ${processFeatures.size - featuresToStart.size} feature(s)",
             )
         }
         val allDexItems = featuresToStart.filterIsInstance<IResolveDex>()
