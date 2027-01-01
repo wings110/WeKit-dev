@@ -28,6 +28,8 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     private const val CLASS_SHOW_ORIGINAL_MINUS_SCREEN =
         "com.tencent.mm.repairer.config.fav.RepairerConfigFavStarShowOriginalMinusScreen"
 
+    private var targetConfigClass: Class<*>? = null
+
     // 1. FloatBallSwitchUtil
     private val methodFloatBallNewStyle by dexMethod {
         matcher {
@@ -90,8 +92,9 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
 
     private val returnTrueCallback = object : HookCallback() {
         override fun beforeHookedMethod(param: HookParam) {
-            // 仅对 RepairerConfigFavStarShowOriginalMinusScreen 实例返回 true，不误伤其他 RepairerConfig
-            if (param.thisObject?.javaClass?.name == CLASS_SHOW_ORIGINAL_MINUS_SCREEN) {
+            // 仅对 RepairerConfigFavStarShowOriginalMinusScreen 实例做引用比对返回 true，不误伤其他 RepairerConfig
+            val cls = targetConfigClass ?: return
+            if (param.thisObject?.javaClass === cls) {
                 param.result = java.lang.Boolean.TRUE
             }
         }
@@ -120,12 +123,16 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
                 false,
                 wechatClassLoader
             )
-            // getMethod("j") 会沿着继承链找到父类 rk5.b 中的 j() 方法
-            val jMethod = configClass.getMethod("j")
+            targetConfigClass = configClass
+
+            val jMethod = configClass.superclass?.declaredMethods?.firstOrNull { m ->
+                m.parameterTypes.isEmpty() && m.returnType == Boolean::class.javaPrimitiveType
+            } ?: throw NoSuchMethodException("boolean method not found in ${configClass.superclass?.name}")
+
             registerUnhook(jMethod.hookDirectly(returnTrueCallback))
-            WeLogger.i(TAG, "Hooked RepairerConfigFavStarShowOriginalMinusScreen#j -> true")
+            WeLogger.i(TAG, "Hooked ${jMethod.declaringClass.name}#${jMethod.name} for RepairerConfigFavStarShowOriginalMinusScreen -> true")
         } catch (e: Throwable) {
-            WeLogger.w(TAG, "Failed to hook RepairerConfigFavStarShowOriginalMinusScreen#j", e)
+            WeLogger.w(TAG, "Failed to hook RepairerConfigFavStarShowOriginalMinusScreen", e)
         }
     }
 
