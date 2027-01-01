@@ -25,10 +25,6 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
     )
 
     private const val TAG = "RestoreOldFloatBall"
-    private const val CLASS_SHOW_ORIGINAL_MINUS_SCREEN =
-        "com.tencent.mm.repairer.config.fav.RepairerConfigFavStarShowOriginalMinusScreen"
-
-    private var targetConfigClass: Class<*>? = null
 
     // 1. FloatBallSwitchUtil
     private val methodFloatBallNewStyle by dexMethod {
@@ -84,19 +80,27 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
         }
     }
 
-    private val returnFalseCallback = object : HookCallback() {
-        override fun beforeHookedMethod(param: HookParam) {
-            param.result = java.lang.Boolean.FALSE
+    // 4. StarMigrationService (kj2.p1#Qk)：统一控制 HomeUI 显示/点击 与 MultiTaskUIC 右滑拦截
+    private val methodStarMigrationHasShownEdu by dexMethod {
+        matcher {
+            declaredClass {
+                usingStrings("MicroMsg.Fav.StarMigration.Service", "prepareOnAccountInit")
+            }
+            paramCount(0)
+            returnType(Boolean::class.javaPrimitiveType!!)
+            addInvoke {
+                paramCount(0)
+                returnType(Boolean::class.javaPrimitiveType!!)
+                declaredClass {
+                    usingStrings("MicroMsg.Fav.StarMigration.Service")
+                }
+            }
         }
     }
 
-    private val returnTrueCallback = object : HookCallback() {
+    private val returnFalseCallback = object : HookCallback() {
         override fun beforeHookedMethod(param: HookParam) {
-            // 仅对 RepairerConfigFavStarShowOriginalMinusScreen 实例做引用比对返回 true，不误伤其他 RepairerConfig
-            val cls = targetConfigClass ?: return
-            if (param.thisObject?.javaClass === cls) {
-                param.result = java.lang.Boolean.TRUE
-            }
+            param.result = java.lang.Boolean.FALSE
         }
     }
 
@@ -113,26 +117,14 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             WeLogger.w(TAG, "Failed to hook float ball switch methods", e)
         }
 
-        // 2. 主进程放行原生旧版负一屏开关（UI、点击、切 Tab 隐藏、滑回恢复全部交回微信原生）
+        // 2. 主进程：拦截 StarMigrationService#Qk() -> false（UI、点击、右滑、切 Tab 全部交回微信原生）
         if (!TargetProcesses.isInMain) return
 
         try {
-            val wechatClassLoader = methodFloatBallNewStyle.method.declaringClass.classLoader
-            val configClass = Class.forName(
-                CLASS_SHOW_ORIGINAL_MINUS_SCREEN,
-                false,
-                wechatClassLoader
-            )
-            targetConfigClass = configClass
-
-            val jMethod = configClass.superclass?.declaredMethods?.firstOrNull { m ->
-                m.parameterTypes.isEmpty() && m.returnType == Boolean::class.javaPrimitiveType
-            } ?: throw NoSuchMethodException("boolean method not found in ${configClass.superclass?.name}")
-
-            registerUnhook(jMethod.hookDirectly(returnTrueCallback))
-            WeLogger.i(TAG, "Hooked ${jMethod.declaringClass.name}#${jMethod.name} for RepairerConfigFavStarShowOriginalMinusScreen -> true")
+            registerUnhook(methodStarMigrationHasShownEdu.method.hookDirectly(returnFalseCallback))
+            WeLogger.i(TAG, "Hooked StarMigrationService#hasShownEdu (${methodStarMigrationHasShownEdu.method.name}) -> false")
         } catch (e: Throwable) {
-            WeLogger.w(TAG, "Failed to hook RepairerConfigFavStarShowOriginalMinusScreen", e)
+            WeLogger.w(TAG, "Failed to hook StarMigrationService#hasShownEdu", e)
         }
     }
 
