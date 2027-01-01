@@ -89,12 +89,12 @@ object RestoreOldFloatBall : SwitchFeature(), IResolveDex {
             paramCount(0)
             returnType(Boolean::class.javaPrimitiveType!!)
             addInvoke {
-                paramCount(0)
+                paramCount(2)
                 returnType(Boolean::class.javaPrimitiveType!!)
-                declaredClass {
-                    usingStrings("MicroMsg.Fav.StarMigration.Service")
-                }
+                declaredClass = "com.tencent.mm.storage.o3"
             }
+            // 排除 Sk()（Sk 会调用本类的 Rk()，而 Qk 不会）
+            invokeCount = 2
         }
     }
 
