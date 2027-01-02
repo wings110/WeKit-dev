@@ -41,14 +41,9 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     override val categoryIds = listOf(FeatureCategoryIds.API)
 
     // modern method
-    private val classSettingItemClassesProvider by dexClass(allowFailure = true) {
+    private val classSettingDataFactory by dexClass(allowFailure = true) {
         matcher {
-            usingEqStrings("Repairer_Setting")
-
-            addMethod {
-                paramCount = 0
-                returnType = "java.util.Map"
-            }
+            usingEqStrings("MicroMsg.SettingDataFactory", "Repairer_Setting")
         }
     }
     private val classBaseSettingItem by dexClass(allowFailure = true) {
@@ -150,7 +145,6 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     private fun resolveMethodNames() {
         if (::mGetPageGroupItemClass.isInitialized) return
 
-        // this is only used for resolving method names, so we'll hard-code SettingGroupAccountInfo
         SettingGroupAccountInfo::class.java.declaredMethods.run {
             mGetPageGroupItemClass = first { m -> m.returnType == Class::class.java }.name
             mGetLevel = methodSettingGroupAccountInfoReturns1.method.name
@@ -161,7 +155,7 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
             mGetNameResId =
                 last { m ->
                     m.returnType == int &&
-                            m.name != methodSettingGroupAccountInfoReturns1.method.name
+                        m.name != methodSettingGroupAccountInfoReturns1.method.name
                 }.name
             mGetGroupNameResId = methodSettingGroupPersonalInfoGetGroupNameResId.method.name
             mGetSwitchState = classBaseSettingSwitchItem.reflekt().firstMethod {
@@ -173,14 +167,10 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
                 returnType { !it.isBuiltin }
             }.name
 
-            // non-play 8.0.69: C6, K6, Q6, w6, x6, z6, u6, W6, V6
-            // non-play 8.0.70: k7, r7, w7, g7, h7, j7, ...
-            // non-play 8.0.71: p7, w7, B7, l7, m7, o7, ...
-            // play 8.0.69 (3022): E6, N6, U6, A6, B6, D6, ...
             WeLogger.d(
                 TAG,
                 "resolved all method names: $mGetPageGroupItemClass, $mGetLevel, $mOnClick, $mGetKey, $mGetSettingLocation, $mGetNameResId, $mGetGroupNameResId, " +
-                        "$mGetSwitchState, $mGetSwitchProperty"
+                    "$mGetSwitchState, $mGetSwitchProperty"
             )
         }
     }
@@ -195,9 +185,22 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
         resolveMethodNames()
 
         val settingsManager = WeChatSettingsManager(
-            classBaseSettingItem.clazz, classBaseSettingSwitchItem.clazz, classSettingLocation.clazz, classSettingItemClassesProvider.clazz,
-            BaseSettingPrefUI::class.java, BaseSettingUI::class.java, methodResourceHelperGetStringById.method,
-            mGetPageGroupItemClass, mGetLevel, mOnClick, mGetKey, mGetSettingLocation, mGetNameResId, mGetGroupNameResId, mGetSwitchState, mGetSwitchProperty
+            classSettingDataFactory.clazz,
+            classBaseSettingItem.clazz,
+            classBaseSettingSwitchItem.clazz,
+            classSettingLocation.clazz,
+            BaseSettingPrefUI::class.java,
+            BaseSettingUI::class.java,
+            methodResourceHelperGetStringById.method,
+            mGetPageGroupItemClass,
+            mGetLevel,
+            mOnClick,
+            mGetKey,
+            mGetSettingLocation,
+            mGetNameResId,
+            mGetGroupNameResId,
+            mGetSwitchState,
+            mGetSwitchProperty
         )
 
         settingsManager.createItem {
@@ -233,10 +236,7 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
                     val activity = thisObject as Activity
                     val intent = activity.intent ?: return@hookBefore
                     intent.getStringExtra(BuildConfig.TAG) ?: return@hookBefore
-                    // 消费掉标记，否则 getIntent() 会一直带着它，
-                    // 之后每次 onNewIntent 都会重新弹出设置界面
                     intent.removeExtra(BuildConfig.TAG)
-                    // wait for resources & theme to init
                     Handler(Looper.getMainLooper()).postDelayed({
                         openSettingsDialog(activity)
                     }, 500)
@@ -245,8 +245,6 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
             firstMethod { name = "onNewIntent" }
                 .hookBefore {
                     val activity = thisObject as Activity
-                    // LauncherUI 是 singleTop，新的 Intent 在 args[0] 里；
-                    // 此时 getIntent() 还是旧的那一个
                     val intent = args.getOrNull(0) as? Intent ?: return@hookBefore
                     intent.getStringExtra(BuildConfig.TAG) ?: return@hookBefore
                     intent.removeExtra(BuildConfig.TAG)
