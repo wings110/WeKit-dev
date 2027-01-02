@@ -186,10 +186,15 @@ object BlockAtAllNotificationsRuntime : ApiFeature(), IResolveDex {
     override val targetProcesses = setOf(TargetProcess.MAIN, TargetProcess.PUSH)
 
     override fun onEnable() {
-        WeMessageApi.methodMsgInfoStorageInsertMessage.hookAfter {
-            val message = MessageInfo(args[0]!!)
-            if (message.isSelfSender || !message.isInGroupChat || !message.isNotifyAll) return@hookAfter
-            recordPending(message.talker, message.content)
+        // PUSH 进程不加载 WeMessageApi，也不经过 MsgInfoStorage，直接由下面的 methodNotifyForLightPush 拦截
+        runCatching {
+            WeMessageApi.methodMsgInfoStorageInsertMessage.hookAfter {
+                val message = MessageInfo(args[0]!!)
+                if (message.isSelfSender || !message.isInGroupChat || !message.isNotifyAll) return@hookAfter
+                recordPending(message.talker, message.content)
+            }
+        }.onFailure {
+            WeLogger.w(TAG, "Skip methodMsgInfoStorageInsertMessage hook in current process: ${it.message}")
         }
 
         methodDealNotify.hookBefore(100) {
