@@ -1,12 +1,10 @@
 package dev.ujhhgtg.wekit.features.api.ui
 
 import android.app.Activity
-import android.content.Context
 import androidx.appcompat.app.AppCompatActivity
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.createInstance
 import dev.ujhhgtg.wekit.loader.abc.IHookBridge
-import dev.ujhhgtg.wekit.utils.HookHandle
 import dev.ujhhgtg.wekit.utils.hookAfterDirectly
 import dev.ujhhgtg.wekit.utils.hookBeforeDirectly
 import java.lang.reflect.InvocationHandler
@@ -22,9 +20,9 @@ class WeChatSettingsManager(
     private val classBaseSettingItem: Class<*>,    // yg4.f or gg4.i
     private val classBaseSettingSwitchItem: Class<*>,
     private val classSettingLocation: Class<*>,    // gg4.u
-    private val classBaseSettingPrefUI: Class<*>,
-    private val classBaseSettingUI: Class<*>,
-    private val methodResourceHelperGetStringById: Method,
+    @Suppress("unused") private val classBaseSettingPrefUI: Class<*>,
+    @Suppress("unused") private val classBaseSettingUI: Class<*>,
+    @Suppress("unused") private val methodResourceHelperGetStringById: Method,
     private val mGetPageGroupItemClass: String,
     private val mGetLevel: String,
     private val mOnClick: String,
@@ -36,8 +34,6 @@ class WeChatSettingsManager(
     private val mGetSwitchProperty: String
 ) {
     private val registeredItems = CopyOnWriteArrayList<ItemRegistration>()
-    private val stringPool = ConcurrentHashMap<Int, () -> String>()
-    private var dynamicResIdCounter = -2000
 
     // 严格隔离：只记录我们自己 new 出来并塞进 SettingDataFactory.b() 的实例
     private val boundInstances: MutableMap<Any, ItemRegistration> =
@@ -47,13 +43,6 @@ class WeChatSettingsManager(
 
     @Volatile
     private var baseGroupNameHooked = false
-
-    private var contextGetStringUnhook: HookHandle? = null
-    private var resourcesGetStringUnhook: HookHandle? = null
-
-    private val activeSettingsUis: MutableSet<Any> =
-        Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
-    private val settingsUiLock = Any()
 
     class SettingItemSpec {
         var key: String = ""
@@ -79,32 +68,20 @@ class WeChatSettingsManager(
     private class ItemRegistration(
         val spec: SettingItemSpec,
         @Volatile var resolvedHostClass: Class<*>?,
-        val titleResId: Int,
-        val groupResId: Int?,
         @Volatile var childLocationHooked: Boolean = false
-    )
-
-    private fun allocateString(value: () -> String): Int {
-        val id = dynamicResIdCounter--
-        stringPool[id] = value
-        return id
+    ) {
+        fun resolveTitle(): String = spec.titleProvider?.invoke() ?: spec.title
     }
 
     fun createItem(init: SettingItemSpec.() -> Unit) {
         val spec = SettingItemSpec().apply(init)
         requireNotNull(spec.pageClass) { "${spec.title} does not have a page class" }
-
-        val titleResId = allocateString(spec.titleProvider ?: { spec.title })
-        val groupResId = (spec.groupTitleProvider ?: spec.groupTitle?.let { value -> { value } })
-            ?.let(::allocateString)
-
-        val reg = ItemRegistration(
-            spec = spec,
-            resolvedHostClass = spec.hostItemClass,
-            titleResId = titleResId,
-            groupResId = groupResId
+        registeredItems.add(
+            ItemRegistration(
+                spec = spec,
+                resolvedHostClass = spec.hostItemClass
+            )
         )
-        registeredItems.add(reg)
     }
 
     private fun resolveDynamicHostClass(
@@ -166,17 +143,44 @@ class WeChatSettingsManager(
             .hookBeforeDirectly(action = before)
     }
 
+    /**
+     * 在 gg4.i 继承链上定位 e8()：返回值为 String、无参、非 abstract，且不是 c8() (mGetKey)。
+     * 直接拦截它返回标题字符串，完全替代全局 Context.getString(int) Hook。
+     */
+    private fun hookTitleStringMethod(targetClass: Class<*>) {
+        val baseOwner = findMethodOwnerInHierarchy(classBaseSettingItem, mGetKey)
+            ?: classBaseSettingItem
+        val candidate = baseOwner.declaredMethods.firstOrNull { m ->
+            m.parameterCount == 0 &&
+                m.returnType == String::class.java &&
+                m.name != mGetKey &&
+                java.lang.reflect.Modifier.isPublic(m.modifiers) &&
+                !java.lang.reflect.Modifier.isAbstract(m.modifiers) &&
+                !java.lang.reflect.Modifier.isFinal(m.modifiers) &&
+                m.name == "e8"
+        } ?: targetClass.declaredMethods.firstOrNull { m ->
+            m.parameterCount == 0 &&
+                m.returnType == String::class.java &&
+                m.name != mGetKey
+        } ?: return
+
+        candidate.hookBeforeDirectly {
+            val reg = boundInstances[thisObject] ?: return@hookBeforeDirectly
+            result = reg.resolveTitle()
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun install() {
-        // 1. Hook 基类链上的 mGetGroupNameResId
+        // 1. Hook 基类链上的 mGetGroupNameResId（无分组标题需求时直接返回 null，不再劫持 getString）
         if (!baseGroupNameHooked) {
             baseGroupNameHooked = true
             val owner = findMethodOwnerInHierarchy(classBaseSettingItem, mGetGroupNameResId)
             owner?.reflekt()
                 ?.firstMethod { name = mGetGroupNameResId }
                 ?.hookBeforeDirectly {
-                    val reg = boundInstances[thisObject] ?: return@hookBeforeDirectly
-                    result = reg.groupResId
+                    boundInstances[thisObject] ?: return@hookBeforeDirectly
+                    result = null
                 }
         }
 
@@ -188,7 +192,7 @@ class WeChatSettingsManager(
             }
         }
 
-        // 3. Hook ah4.g.b(AppCompatActivity) -> HashMap<String, gg4.i>
+        // 3. 唯一入口 Hook：ah4.g.b(AppCompatActivity) -> HashMap<String, gg4.i>
         classSettingDataFactory.reflekt()
             .firstMethod {
                 parameters(AppCompatActivity::class)
@@ -217,24 +221,6 @@ class WeChatSettingsManager(
                     boundInstances[instance] = reg
                     map[reg.spec.key] = instance
                 }
-            }
-
-        // 4. 在 superImportUIComponents 中挂载 getString Hook
-        classBaseSettingPrefUI.reflekt()
-            .firstMethod { name = "superImportUIComponents" }
-            .hookAfterDirectly {
-                val currentUi = thisObject ?: return@hookAfterDirectly
-                if (!isSupportedSettingsUi(currentUi)) return@hookAfterDirectly
-                onSettingsUiEntered(currentUi)
-            }
-
-        // 5. 在 onDestroy 中卸载 getString Hook
-        classBaseSettingUI.reflekt()
-            .firstMethod { name = "onDestroy" }
-            .hookAfterDirectly {
-                val currentUi = thisObject ?: return@hookAfterDirectly
-                if (!isSupportedSettingsUi(currentUi)) return@hookAfterDirectly
-                onSettingsUiDestroyed(currentUi)
             }
     }
 
@@ -285,9 +271,13 @@ class WeChatSettingsManager(
             result = classSettingLocation.createInstance(reg.spec.pageClass, reg.spec.parentClass)
         }
 
+        // 直接拦截 e8() 返回标题 String，无需再 Hook 全局 Context.getString
+        hookTitleStringMethod(targetClass)
+
+        // 保留 mGetNameResId 兜底返回 0，避免未走 e8() 的分支去查不存在的 resId
         hookMethodSafely(targetClass, classBaseSettingItem, mGetNameResId) {
-            val reg = boundInstances[thisObject] ?: return@hookMethodSafely
-            result = reg.titleResId
+            boundInstances[thisObject] ?: return@hookMethodSafely
+            result = 0
         }
 
         // 屏蔽载体类可能自带的副标题/摘要方法（如绑定邮箱）
@@ -321,39 +311,6 @@ class WeChatSettingsManager(
                     }
                 }
             }
-        }
-    }
-
-    private fun isSupportedSettingsUi(ui: Any): Boolean {
-        val name = ui.javaClass.name
-        return name.endsWith("MainSettingsUI") || name.endsWith("CommonSettingsUI")
-    }
-
-    private fun onSettingsUiEntered(ui: Any) {
-        synchronized(settingsUiLock) {
-            if (!activeSettingsUis.add(ui)) return
-            if (activeSettingsUis.size != 1) return
-            if (contextGetStringUnhook != null || resourcesGetStringUnhook != null) return
-
-            contextGetStringUnhook = Context::class.reflekt()
-                .firstMethod { name = "getString"; parameters(Int::class) }
-                .hookBeforeDirectly {
-                    stringPool[args[0] as Int]?.let { result = it() }
-                }
-
-            resourcesGetStringUnhook = methodResourceHelperGetStringById.hookBeforeDirectly {
-                stringPool[args[1] as Int]?.let { result = it() }
-            }
-        }
-    }
-
-    private fun onSettingsUiDestroyed(ui: Any) {
-        synchronized(settingsUiLock) {
-            activeSettingsUis.remove(ui)
-            if (activeSettingsUis.isNotEmpty()) return
-
-            contextGetStringUnhook?.unhook(); contextGetStringUnhook = null
-            resourcesGetStringUnhook?.unhook(); resourcesGetStringUnhook = null
         }
     }
 }
