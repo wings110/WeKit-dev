@@ -28,6 +28,7 @@ import dev.ujhhgtg.wekit.utils.HostInfo
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.android.Intent
 import dev.ujhhgtg.wekit.utils.reflection.ClassLoaders
+import java.lang.reflect.Field
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -220,6 +221,13 @@ object ActivityProxy {
     private class ProxyHandlerCallback(private val next: Handler.Callback?) : Handler.Callback {
         private data class RecoveredIntent(val token: String, val intent: Intent)
 
+        // Cached reflection members to avoid repeated lookups on activity launches.
+        @Volatile private var cachedRecordIntentField: Field? = null
+        @Volatile private var cachedGetCallbacksMethod: Method? = null
+        @Volatile private var cachedLaunchItemIntentField: Field? = null
+        @Volatile private var cachedGetActivityTokenMethod: Method? = null
+        @Volatile private var cachedGetLaunchingActivityMethod: Method? = null
+
         override fun handleMessage(msg: Message): Boolean {
             when (msg.what) {
                 100 -> handleLaunchActivity(msg)     // LAUNCH_ACTIVITY (< Android 9)
@@ -249,8 +257,9 @@ object ActivityProxy {
         private fun handleLaunchActivity(msg: Message) {
             runCatching {
                 val record = msg.obj
-                val intentField =
-                    record.javaClass.getDeclaredField("intent").makeAccessible()
+                val intentField = cachedRecordIntentField
+                    ?: record.javaClass.getDeclaredField("intent").makeAccessible()
+                        .also { cachedRecordIntentField = it }
                 val wrapper = intentField.get(record) as? Intent
                 recoverIntent(wrapper)?.let { recovered ->
                     intentField.set(record, recovered.intent)
@@ -262,14 +271,16 @@ object ActivityProxy {
         private fun handleExecuteTransaction(msg: Message) {
             runCatching {
                 val transaction = msg.obj
-                val callbacks = transaction.javaClass.getDeclaredMethod("getCallbacks")
-                    .makeAccessible()
-                    .invoke(transaction) as? List<*> ?: return
+                val getCallbacks = cachedGetCallbacksMethod
+                    ?: transaction.javaClass.getDeclaredMethod("getCallbacks").makeAccessible()
+                        .also { cachedGetCallbacksMethod = it }
+                val callbacks = getCallbacks.invoke(transaction) as? List<*> ?: return
 
                 callbacks.forEach { item ->
                     if (item != null && item.javaClass.name.contains("LaunchActivityItem")) {
-                        val intentField = item.javaClass.getDeclaredField("mIntent")
-                            .makeAccessible()
+                        val intentField = cachedLaunchItemIntentField
+                            ?: item.javaClass.getDeclaredField("mIntent").makeAccessible()
+                                .also { cachedLaunchItemIntentField = it }
                         val wrapper = intentField.get(item) as? Intent
                         recoverIntent(wrapper)?.let { recovered ->
                             intentField.set(item, recovered.intent)
@@ -289,20 +300,26 @@ object ActivityProxy {
         }
 
         private fun updateLaunchingActivityIntent(transaction: Any, intent: Intent) {
-            val token = transaction.javaClass.getMethod("getActivityToken")
-                .invoke(transaction) as IBinder
+            val getToken = cachedGetActivityTokenMethod
+                ?: transaction.javaClass.getMethod("getActivityToken")
+                    .also { cachedGetActivityTokenMethod = it }
+            val token = getToken.invoke(transaction) as IBinder
             val activityThread = ActivityThread.currentActivityThread()
-            val record = activityThread.javaClass
-                .getMethod("getLaunchingActivity", IBinder::class.java)
-                .invoke(activityThread, token) ?: return
-            record.javaClass.getDeclaredField("intent")
-                .makeAccessible()
-                .set(record, intent)
+            val getLaunching = cachedGetLaunchingActivityMethod
+                ?: activityThread.javaClass.getMethod("getLaunchingActivity", IBinder::class.java)
+                    .also { cachedGetLaunchingActivityMethod = it }
+            val record = getLaunching.invoke(activityThread, token) ?: return
+            val intentField = cachedRecordIntentField
+                ?: record.javaClass.getDeclaredField("intent").makeAccessible()
+                    .also { cachedRecordIntentField = it }
+            intentField.set(record, intent)
         }
     }
 
     @SuppressLint("NewApi")
     private class ProxyInstrumentation(private val base: Instrumentation) : Instrumentation() {
+
+        @Volatile private var cachedActivityClassLoaderField: Field? = null
 
         private fun tryRecoverIntent(intent: Intent?): Intent? {
             intent ?: return null
@@ -367,8 +384,10 @@ object ActivityProxy {
             if (ActProxyMgr.isModuleProxyActivity(activity.javaClass.name)) {
                 val cl = ParcelableFixer.hybridClassLoader
                 runCatching {
-                    Activity::class.java.getDeclaredField("mClassLoader")
-                        .makeAccessible().set(activity, cl)
+                    val clField = cachedActivityClassLoaderField
+                        ?: Activity::class.java.getDeclaredField("mClassLoader").makeAccessible()
+                            .also { cachedActivityClassLoaderField = it }
+                    clField.set(activity, cl)
                 }
                 activity.intent?.let { intent ->
                     intent.setExtrasClassLoader(cl)

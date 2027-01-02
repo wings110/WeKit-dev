@@ -31,12 +31,6 @@ object ParcelableFixer {
         hookIntentMethods()
     }
 
-    private fun fixIntentExtrasClassLoader(intent: Intent?) {
-        if (!isTargetIntent(intent)) return
-        val cl = hybridClassLoader
-        runCatching { intent?.setExtrasClassLoader(cl) }
-    }
-
     private fun isTargetIntent(intent: Intent?): Boolean {
         intent ?: return false
         val className = intent.component?.className ?: return false
@@ -46,14 +40,17 @@ object ParcelableFixer {
     private fun hookIntentMethods() {
         val hook = object : HookCallback() {
             override fun beforeHookedMethod(param: HookParam) {
-                (param.thisObject as? Intent)?.let { fixIntentExtrasClassLoader(it) }
+                val intent = param.thisObject as? Intent ?: return
+                val isTarget = isTargetIntent(intent)
+                param.extra = isTarget
+                if (!isTarget) return
+                val cl = hybridClassLoader
+                runCatching { intent.setExtrasClassLoader(cl) }
             }
 
             override fun afterHookedMethod(param: HookParam) {
-                val intent = param.thisObject as? Intent ?: return
-                if (!isTargetIntent(intent)) return
-                val cl = hybridClassLoader
-                (param.result as? Bundle)?.classLoader = cl
+                if (param.extra != true) return
+                (param.result as? Bundle)?.classLoader = hybridClassLoader
             }
         }
 

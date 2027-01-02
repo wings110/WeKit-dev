@@ -8,6 +8,7 @@ import java.lang.reflect.Constructor
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Member
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -43,6 +44,8 @@ object ArtHookBridgeRuntime {
         @Suppress("unused")
         val dexFile: DexFile,
     ) {
+        val isConstructor: Boolean = member is Constructor<*>
+        val isStatic: Boolean = member is Method && Modifier.isStatic(member.modifiers)
         val callbacks: CopyOnWriteArrayList<PrioritizedCallback> = CopyOnWriteArrayList()
     }
 
@@ -57,10 +60,8 @@ object ArtHookBridgeRuntime {
         private var resultValue: Any? = null
         private var throwableValue: Throwable? = null
         var resultSet: Boolean = false
-        // Legacy Xposed gives each callback registration its own extra slot.
-        // IdentityHashMap is intentional: two registrations may wrap the same
-        // callback object but must still not share state.
-        private val callbackExtras = IdentityHashMap<PrioritizedCallback, Any?>()
+        // Lazy-allocated: most hook callbacks never read or write `extra`.
+        private var callbackExtras: IdentityHashMap<PrioritizedCallback, Any?>? = null
         private var activeCallback: PrioritizedCallback? = null
 
         override var result: Any?
@@ -86,12 +87,13 @@ object ArtHookBridgeRuntime {
                 earlyReturn = true
             }
         override var extra: Any?
-            get() = activeCallback?.let { callbackExtras[it] }
+            get() = activeCallback?.let { callbackExtras?.get(it) }
             set(value) {
-                // The compat wrappers expose extra only while a callback is
-                // executing. Match that behavior outside a callback with a
-                // harmless null read/no-op write.
-                activeCallback?.let { callbackExtras[it] = value }
+                val cb = activeCallback ?: return
+                val map = callbackExtras ?: IdentityHashMap<PrioritizedCallback, Any?>().also {
+                    callbackExtras = it
+                }
+                map[cb] = value
             }
         var earlyReturn = false
 
@@ -107,7 +109,7 @@ object ArtHookBridgeRuntime {
 
         fun clearCallbackState() {
             activeCallback = null
-            callbackExtras.clear()
+            callbackExtras?.clear()
         }
 
         /** State XposedBridge restores when one callback throws. */
@@ -237,10 +239,11 @@ object ArtHookBridgeRuntime {
         val param = MutableHookParam(entry.member, thisObj, args)
 
         // ── before callbacks ──────────────────────────────────────────────────
-        val snapshot = entry.callbacks.toList()
+        val snapshot = entry.callbacks.toArray()
         var beforeCount = 0
-        for (pc in snapshot) {
+        for (item in snapshot) {
             if (param.earlyReturn) break
+            val pc = item as PrioritizedCallback
             try {
                 param.withCallback(pc) { pc.callback.beforeHookedMember(param) }
             } catch (t: Throwable) {
@@ -257,22 +260,17 @@ object ArtHookBridgeRuntime {
         if (!param.earlyReturn) {
             try {
                 val backup = entry.backupMethod
-                backup.isAccessible = true
                 // IMemberHookParam.args aliases the bridge array. Passing it
                 // explicitly documents that before callbacks can mutate the
                 // arguments observed by the original implementation.
                 val invocationArgs = param.args
-                val result = when (entry.member) {
-                    is Constructor<*> -> {
+                val result = when {
+                    entry.isConstructor -> {
                         backup.invoke(thisObj, *invocationArgs)
                         null
                     }
-                    is Method -> if (java.lang.reflect.Modifier.isStatic(entry.member.modifiers)) {
-                        backup.invoke(null, *invocationArgs)
-                    } else {
-                        backup.invoke(thisObj, *invocationArgs)
-                    }
-                    else -> error("unsupported member: ${entry.member}")
+                    entry.isStatic -> backup.invoke(null, *invocationArgs)
+                    else -> backup.invoke(thisObj, *invocationArgs)
                 }
                 param.result = result
             } catch (e: InvocationTargetException) {
@@ -284,7 +282,7 @@ object ArtHookBridgeRuntime {
 
         // ── after callbacks ───────────────────────────────────────────────────
         for (index in beforeCount - 1 downTo 0) {
-            val pc = snapshot[index]
+            val pc = snapshot[index] as PrioritizedCallback
             val beforeAfter = param.snapshot()
             try {
                 param.withCallback(pc) { pc.callback.afterHookedMember(param) }
@@ -307,23 +305,19 @@ object ArtHookBridgeRuntime {
 
     fun invokeOriginal(member: Member, thisObj: Any?, args: Array<Any?>): Any? {
         val id = memberToHookId[member]
-        val backup: Method = (if (id != null) hooks[id]?.backupMethod else null)
+        val entry = (if (id != null) hooks[id] else null)
             ?: throw IllegalArgumentException(
                 "$TAG: member is not hooked: $member"
             )
-        backup.isAccessible = true
+        val backup = entry.backupMethod
         return try {
-            when (member) {
-                is Method -> if (java.lang.reflect.Modifier.isStatic(member.modifiers)) {
-                    backup.invoke(null, *args)
-                } else {
-                    backup.invoke(thisObj, *args)
-                }
-                is Constructor<*> -> {
+            when {
+                entry.isStatic -> backup.invoke(null, *args)
+                entry.isConstructor -> {
                     backup.invoke(thisObj, *args)
                     null
                 }
-                else -> error("unsupported member: $member")
+                else -> backup.invoke(thisObj, *args)
             }
         } catch (e: InvocationTargetException) {
             throw e.targetException ?: e

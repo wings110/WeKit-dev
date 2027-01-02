@@ -448,14 +448,7 @@ class ArtHookBridge : IHookBridge {
         val dexBytes = dm.generate()
         val parentLoader = ArtHookBridge::class.java.classLoader
             ?: ClassLoader.getSystemClassLoader()
-        val dexCtor = DexFile::class.java.declaredConstructors
-            .firstOrNull { ctor ->
-                ctor.parameterCount == 3 &&
-                    ctor.parameterTypes[0] == Array<ByteBuffer>::class.java
-            }
-            ?: error("DexFile(ByteBuffer[], ClassLoader, Element[]) constructor not found")
-        dexCtor.isAccessible = true
-        val dexFile = dexCtor.newInstance(
+        val dexFile = cachedDexFileCtor.newInstance(
             arrayOf(ByteBuffer.wrap(dexBytes)),
             parentLoader,
             null,
@@ -487,6 +480,17 @@ class ArtHookBridge : IHookBridge {
     companion object {
         private const val TAG = "ArtHookBridge"
         private val bridgeCounter = AtomicLong(0L)
+
+        // Cached once to avoid scanning DexFile constructors for every new hook.
+        private val cachedDexFileCtor: Constructor<*> by lazy {
+            DexFile::class.java.declaredConstructors
+                .firstOrNull { ctor ->
+                    ctor.parameterCount == 3 &&
+                        ctor.parameterTypes[0] == Array<ByteBuffer>::class.java
+                }
+                ?.apply { isAccessible = true }
+                ?: error("DexFile(ByteBuffer[], ClassLoader, Element[]) constructor not found")
+        }
 
         @JvmStatic private external fun nativeGetArtMethod(executable: Executable): Long
         @JvmStatic private external fun nativeHookMethod(

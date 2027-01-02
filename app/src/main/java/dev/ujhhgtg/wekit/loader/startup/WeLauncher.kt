@@ -20,8 +20,6 @@ object WeLauncher {
     fun init(context: Context) {
         WeLogger.d(TAG, "loading in process name=${TargetProcesses.currentName}, type=${TargetProcesses.currentType}")
 
-        ParcelableFixer.init()
-
         DexCacheManager.init(
             if (!Preferences.resetDexCacheOnHotUpdate) "${HostInfo.versionName}${HostInfo.versionCode}"
             else "${BuildConfig.VERSION_NAME}${BuildConfig.VERSION_CODE}${BuildConfig.CLIENT_VERSION_ARM64}"
@@ -29,8 +27,10 @@ object WeLauncher {
 
         val appContext = context.applicationContext ?: context
 
-        // 仅在主进程注入模块资源与多语言上下文，避免 appbrand / xweb / support 等子进程开销
+        // 仅在主进程注入模块资源、多语言上下文、ActivityProxy 及 Intent 类加载器修复，
+        // 避免 appbrand / xweb / push / support 等子进程产生额外 Hook 与初始化开销
         if (TargetProcesses.isInMain) {
+            ParcelableFixer.init()
             ResourcesInjector.injectModuleRes(appContext.resources)
             WeKitLocaleController.initializeInjectedHost(HostInfo.application)
             ActivityProxy.init(appContext)

@@ -57,7 +57,8 @@ object FeaturesLoader {
         val allDexItems = featuresToStart.filterIsInstance<IResolveDex>()
 
         val outdatedItems = DexCacheManager.getOutdatedItems(allDexItems)
-        val validItems = allDexItems - outdatedItems.toSet()
+        val outdatedSet = outdatedItems.toSet()
+        val validItems = allDexItems.filter { it !in outdatedSet }
 
         if (outdatedItems.isNotEmpty())
             WeLogger.i(TAG, "found ${validItems.size} valid items, ${outdatedItems.size} outdated items")
@@ -65,16 +66,17 @@ object FeaturesLoader {
         // Load what we can from cache. Items with *some* missing keys are still partially loaded —
         // their valid delegates work immediately; only the item itself is queued for re-resolution.
         val cacheFailedItems = loadDescriptorsFromCache(validItems)
-        val allBrokenItems = (outdatedItems + cacheFailedItems).distinct()
+        val brokenSet = LinkedHashSet<IResolveDex>(outdatedItems.size + cacheFailedItems.size).apply {
+            addAll(outdatedItems)
+            addAll(cacheFailedItems)
+        }
 
-        if (allBrokenItems.isNotEmpty())
-            handleBrokenItems(allBrokenItems)
+        if (brokenSet.isNotEmpty())
+            handleBrokenItems(brokenSet.toList())
 
         val elapsed = measureTime {
             featuresToStart.forEach { feature ->
-                val isBroken = feature is IResolveDex && allBrokenItems.contains(feature)
-
-                if (isBroken) {
+                if (feature is IResolveDex && feature in brokenSet) {
                     WeLogger.w(TAG, "skipping ${feature.technicalId} — incomplete cache, awaiting re-resolution")
                     return@forEach
                 }
