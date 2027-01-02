@@ -247,9 +247,9 @@ val validateDesktopDexResolvers = tasks.register<ValidateDesktopDexResolversTask
 val checkNativeLibFreshness = tasks.register("checkNativeLibFreshness") {
     description = "Warn when prebuilt libwekit_native.so is missing or older than Rust sources"
     group = "wekit"
+    val nativeLib = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libwekit_native.so").asFile
+    val rustSrcDir = layout.projectDirectory.dir("src/main/rust/wekit-native/src").asFile
     doLast {
-        val nativeLib = file("src/main/jniLibs/arm64-v8a/libwekit_native.so")
-        val rustSrcDir = file("src/main/rust/wekit-native/src")
         if (!nativeLib.isFile) {
             logger.warn(
                 "WEKIT: {} is missing. Run './x build' so Gradle does not ship without the native library.",

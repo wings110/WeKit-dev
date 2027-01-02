@@ -116,11 +116,25 @@ object DexCacheManager {
                 json.put(key, value)
             }
 
-            val tmpFile = java.io.File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-            tmpFile.writeText(json.toString(2))
-            if (!tmpFile.renameTo(cacheFile)) {
-                tmpFile.copyTo(cacheFile, overwrite = true)
-                tmpFile.delete()
+            val tmpFile = cacheFile.resolveSibling("${cacheFile.fileName}.tmp")
+            try {
+                tmpFile.writeText(json.toString(2))
+                try {
+                    java.nio.file.Files.move(
+                        tmpFile,
+                        cacheFile,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                    java.nio.file.Files.move(
+                        tmpFile,
+                        cacheFile,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+            } finally {
+                tmpFile.deleteIfExists()
             }
             jsonCache[item.technicalId] = json
             WeLogger.d(TAG, "cache saved for: ${item.technicalPath}")
