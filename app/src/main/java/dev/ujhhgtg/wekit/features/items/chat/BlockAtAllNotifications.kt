@@ -31,6 +31,7 @@ import dev.ujhhgtg.wekit.ui.content.m3.SegmentedColumn
 import dev.ujhhgtg.wekit.ui.content.m3.SwitchWidget
 import dev.ujhhgtg.wekit.ui.utils.showComposeDialog
 import dev.ujhhgtg.wekit.utils.TargetProcess
+import dev.ujhhgtg.wekit.utils.TargetProcesses
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.android.showToast
 import dev.ujhhgtg.wekit.utils.strings.isGroupChatWxId
@@ -187,14 +188,12 @@ object BlockAtAllNotificationsRuntime : ApiFeature(), IResolveDex {
 
     override fun onEnable() {
         // PUSH 进程不加载 WeMessageApi，也不经过 MsgInfoStorage，直接由下面的 methodNotifyForLightPush 拦截
-        runCatching {
+        if (TargetProcesses.isInMain) {
             WeMessageApi.methodMsgInfoStorageInsertMessage.hookAfter {
                 val message = MessageInfo(args[0]!!)
                 if (message.isSelfSender || !message.isInGroupChat || !message.isNotifyAll) return@hookAfter
                 recordPending(message.talker, message.content)
             }
-        }.onFailure {
-            WeLogger.w(TAG, "Skip methodMsgInfoStorageInsertMessage hook in current process: ${it.message}")
         }
 
         methodDealNotify.hookBefore(100) {
@@ -235,13 +234,17 @@ object BlockAtAllNotificationsRuntime : ApiFeature(), IResolveDex {
         return synchronized(pendingLock) {
             val queue = pendingByGroup[groupId] ?: return@synchronized false
             discardExpired(queue, now)
-            val entries = queue.toList()
-            val matchIndex = entries.indexOfFirst { it.rawContent == rawContent }
-            if (matchIndex < 0) return@synchronized false
-            queue.clear()
-            queue.addAll(entries.filterIndexed { index, _ -> index != matchIndex })
+            val iter = queue.iterator()
+            var matched = false
+            while (iter.hasNext()) {
+                if (iter.next().rawContent == rawContent) {
+                    iter.remove()
+                    matched = true
+                    break
+                }
+            }
             if (queue.isEmpty()) pendingByGroup.remove(groupId)
-            true
+            matched
         }
     }
 
