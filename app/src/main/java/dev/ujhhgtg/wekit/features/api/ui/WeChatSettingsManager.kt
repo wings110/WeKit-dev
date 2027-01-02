@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.appcompat.app.AppCompatActivity
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.createInstance
+import dev.ujhhgtg.wekit.loader.abc.IHookBridge
 import dev.ujhhgtg.wekit.utils.HookHandle
 import dev.ujhhgtg.wekit.utils.hookAfterDirectly
 import dev.ujhhgtg.wekit.utils.hookBeforeDirectly
@@ -144,7 +145,7 @@ class WeChatSettingsManager(
         targetClass: Class<*>,
         fallbackClass: Class<*>,
         methodName: String,
-        before: dev.ujhhgtg.wekit.utils.HookParam.() -> Unit
+        before: IHookBridge.IMemberHookParam.() -> Unit
     ) {
         val owner = if (targetClass.declaredMethods.any { it.name == methodName }) {
             targetClass
@@ -153,7 +154,7 @@ class WeChatSettingsManager(
         }
         owner.reflekt()
             .firstMethod { name = methodName }
-            .hookBeforeDirectly(before)
+            .hookBeforeDirectly(action = before)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -298,10 +299,17 @@ class WeChatSettingsManager(
                 }
             }
 
-            hookMethodSafely(targetClass, classBaseSettingSwitchItem, mGetSwitchProperty) {
-                val reg = boundInstances[thisObject] ?: return@hookMethodSafely
+            val switchOwner = if (targetClass.declaredMethods.any { it.name == mGetSwitchProperty }) {
+                targetClass
+            } else {
+                classBaseSettingSwitchItem
+            }
+            val switchPropertyMethod = switchOwner.reflekt().firstMethod { name = mGetSwitchProperty }
+            val switchHandlerClass = switchPropertyMethod.returnType
+            switchPropertyMethod.hookBeforeDirectly {
+                val reg = boundInstances[thisObject] ?: return@hookBeforeDirectly
                 if (reg.spec.isSwitch) {
-                    result = createSwitchHandlerProxy(method.returnType, reg.spec)
+                    result = createSwitchHandlerProxy(switchHandlerClass, reg.spec)
                 }
             }
         }
