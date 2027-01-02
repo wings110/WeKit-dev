@@ -19,19 +19,19 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class WeChatSettingsManager(
     private val classSettingDataFactory: Class<*>, // ah4.g
-    private val classBaseSettingItem: Class<*>,    // gg4.i
+    private val classBaseSettingItem: Class<*>,    // yg4.f or gg4.i
     private val classBaseSettingSwitchItem: Class<*>,
     private val classSettingLocation: Class<*>,    // gg4.u
     private val classBaseSettingPrefUI: Class<*>,
     private val classBaseSettingUI: Class<*>,
     private val methodResourceHelperGetStringById: Method,
-    private val mGetPageGroupItemClass: String,    // g8
-    private val mGetLevel: String,                 // n8
-    private val mOnClick: String,                  // s8
-    private val mGetKey: String,                   // c8
-    private val mGetSettingLocation: String,       // d8
-    private val mGetNameResId: String,             // f8
-    private val mGetGroupNameResId: String,        // p8
+    private val mGetPageGroupItemClass: String,
+    private val mGetLevel: String,
+    private val mOnClick: String,
+    private val mGetKey: String,
+    private val mGetSettingLocation: String,
+    private val mGetNameResId: String,
+    private val mGetGroupNameResId: String,
     private val mGetSwitchState: String,
     private val mGetSwitchProperty: String
 ) {
@@ -141,17 +141,26 @@ class WeChatSettingsManager(
         )
     }
 
+    private fun findMethodOwnerInHierarchy(startClass: Class<*>, methodName: String): Class<*>? {
+        var current: Class<*>? = startClass
+        while (current != null && current != Any::class.java) {
+            if (current.declaredMethods.any { it.name == methodName }) {
+                return current
+            }
+            current = current.superclass
+        }
+        return null
+    }
+
     private fun hookMethodSafely(
         targetClass: Class<*>,
         fallbackClass: Class<*>,
         methodName: String,
         before: IHookBridge.IMemberHookParam.() -> Unit
     ) {
-        val owner = if (targetClass.declaredMethods.any { it.name == methodName }) {
-            targetClass
-        } else {
-            fallbackClass
-        }
+        val owner = findMethodOwnerInHierarchy(targetClass, methodName)
+            ?: findMethodOwnerInHierarchy(fallbackClass, methodName)
+            ?: return
         owner.reflekt()
             .firstMethod { name = methodName }
             .hookBeforeDirectly(action = before)
@@ -159,12 +168,13 @@ class WeChatSettingsManager(
 
     @Suppress("UNCHECKED_CAST")
     fun install() {
-        // 1. Hook 基类上的 mGetGroupNameResId (p8)
+        // 1. Hook 基类链上的 mGetGroupNameResId
         if (!baseGroupNameHooked) {
             baseGroupNameHooked = true
-            classBaseSettingItem.reflekt()
-                .firstMethod { name = mGetGroupNameResId }
-                .hookBeforeDirectly {
+            val owner = findMethodOwnerInHierarchy(classBaseSettingItem, mGetGroupNameResId)
+            owner?.reflekt()
+                ?.firstMethod { name = mGetGroupNameResId }
+                ?.hookBeforeDirectly {
                     val reg = boundInstances[thisObject] ?: return@hookBeforeDirectly
                     result = reg.groupResId
                 }
@@ -299,17 +309,16 @@ class WeChatSettingsManager(
                 }
             }
 
-            val switchOwner = if (targetClass.declaredMethods.any { it.name == mGetSwitchProperty }) {
-                targetClass
-            } else {
-                classBaseSettingSwitchItem
-            }
-            val switchPropertyMethod = switchOwner.reflekt().firstMethod { name = mGetSwitchProperty }
-            val switchHandlerClass = switchPropertyMethod.returnType
-            switchPropertyMethod.hookBeforeDirectly {
-                val reg = boundInstances[thisObject] ?: return@hookBeforeDirectly
-                if (reg.spec.isSwitch) {
-                    result = createSwitchHandlerProxy(switchHandlerClass, reg.spec)
+            val switchOwner = findMethodOwnerInHierarchy(targetClass, mGetSwitchProperty)
+                ?: findMethodOwnerInHierarchy(classBaseSettingSwitchItem, mGetSwitchProperty)
+            if (switchOwner != null) {
+                val switchPropertyMethod = switchOwner.reflekt().firstMethod { name = mGetSwitchProperty }
+                val switchHandlerClass = switchPropertyMethod.returnType
+                switchPropertyMethod.hookBeforeDirectly {
+                    val reg = boundInstances[thisObject] ?: return@hookBeforeDirectly
+                    if (reg.spec.isSwitch) {
+                        result = createSwitchHandlerProxy(switchHandlerClass, reg.spec)
+                    }
                 }
             }
         }
