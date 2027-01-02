@@ -232,14 +232,15 @@ class WeChatSettingsManager(
             val rootItem = args.getOrNull(0) ?: return@hookAfterDirectly
             val pair = result ?: return@hookAfterDirectly
 
-            val listField = pair.javaClass.declaredFields.firstOrNull {
-                List::class.java.isAssignableFrom(it.type)
+            // kotlin.Pair (vh6.l) 因泛型擦除，字段声明类型为 Object，需按运行时值判断
+            val listField = pair.javaClass.declaredFields.firstOrNull { f ->
+                f.isAccessible = true
+                runCatching { f.get(pair) is List<*> }.getOrDefault(false)
             }
             if (listField == null) {
                 WeLogger.w(TAG, "listField not found in ${pair.javaClass.name}")
                 return@hookAfterDirectly
             }
-            listField.isAccessible = true
 
             val originalList = listField.get(pair) as? List<Any> ?: return@hookAfterDirectly
             if (originalList.isEmpty()) return@hookAfterDirectly
