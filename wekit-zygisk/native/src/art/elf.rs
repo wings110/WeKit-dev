@@ -187,10 +187,37 @@ impl ElfFile {
         unsafe { &*(self.base as *const Ehdr) }
     }
 
+    fn section_bounds(&self, sh: &Shdr) -> Option<(usize, usize)> {
+        let off = usize::try_from(sh.sh_offset).ok()?;
+        let len = usize::try_from(sh.sh_size).ok()?;
+        let end = off.checked_add(len)?;
+        if end > self.size {
+            return None;
+        }
+        Some((off, len))
+    }
+
+    fn cstr_in_strtab(&self, str_off: usize, str_len: usize, name_off: usize) -> Option<&str> {
+        if name_off >= str_len {
+            return None;
+        }
+        let start = str_off.checked_add(name_off)?;
+        let max_len = str_len - name_off;
+        let bytes = unsafe { std::slice::from_raw_parts(self.base.add(start), max_len) };
+        let nul = bytes.iter().position(|&b| b == 0)?;
+        std::str::from_utf8(&bytes[..nul]).ok()
+    }
+
     fn shdr(&self, idx: u16) -> Option<&Shdr> {
         let e = self.ehdr();
-        let off = e.e_shoff as usize + idx as usize * e.e_shentsize as usize;
-        if off + std::mem::size_of::<Shdr>() > self.size {
+        if idx >= e.e_shnum || (e.e_shentsize as usize) < std::mem::size_of::<Shdr>() {
+            return None;
+        }
+        let off = usize::try_from(e.e_shoff)
+            .ok()?
+            .checked_add((idx as usize).checked_mul(e.e_shentsize as usize)?)?;
+        let end = off.checked_add(std::mem::size_of::<Shdr>())?;
+        if end > self.size {
             return None;
         }
         Some(unsafe { &*(self.base.add(off) as *const Shdr) })
@@ -199,36 +226,30 @@ impl ElfFile {
     pub fn find_section(&self, name: &str) -> Option<(*const u8, usize)> {
         let e = self.ehdr();
         let strtab = self.shdr(e.e_shstrndx)?;
-        let str_base = unsafe { self.base.add(strtab.sh_offset as usize) };
+        let (str_off, str_len) = self.section_bounds(strtab)?;
         for i in 0..e.e_shnum {
             let sh = self.shdr(i)?;
-            let sh_name = unsafe {
-                CStr::from_ptr(str_base.add(sh.sh_name as usize) as *const c_char)
-                    .to_str()
-                    .unwrap_or("")
-            };
+            let sh_name = self.cstr_in_strtab(str_off, str_len, sh.sh_name as usize).unwrap_or("");
             if sh_name == name {
-                let ptr = unsafe { self.base.add(sh.sh_offset as usize) };
-                return Some((ptr, sh.sh_size as usize));
+                let (off, len) = self.section_bounds(sh)?;
+                let ptr = unsafe { self.base.add(off) };
+                return Some((ptr, len));
             }
         }
         None
     }
 
     fn scan_symtab(&self, sym_sh: &Shdr, str_sh: &Shdr, target: &str) -> Option<usize> {
-        let sym_base = unsafe { self.base.add(sym_sh.sh_offset as usize) };
-        let str_base = unsafe { self.base.add(str_sh.sh_offset as usize) };
-        let count = sym_sh.sh_size as usize / std::mem::size_of::<Sym>();
+        let (sym_off, sym_len) = self.section_bounds(sym_sh)?;
+        let (str_off, str_len) = self.section_bounds(str_sh)?;
+        let sym_base = unsafe { self.base.add(sym_off) };
+        let count = sym_len / std::mem::size_of::<Sym>();
         for i in 0..count {
             let sym = unsafe { &*(sym_base.add(i * std::mem::size_of::<Sym>()) as *const Sym) };
             if sym.st_value == 0 {
                 continue;
             }
-            let name = unsafe {
-                CStr::from_ptr(str_base.add(sym.st_name as usize) as *const c_char)
-                    .to_str()
-                    .unwrap_or("")
-            };
+            let name = self.cstr_in_strtab(str_off, str_len, sym.st_name as usize).unwrap_or("");
             if name == target || name.starts_with(target) {
                 return Some(sym.st_value as usize);
             }
@@ -282,19 +303,16 @@ impl ElfFile {
                 continue;
             }
             let str_sh = self.shdr(sh.sh_link as u16)?;
-            let sym_base = unsafe { self.base.add(sh.sh_offset as usize) };
-            let str_base = unsafe { self.base.add(str_sh.sh_offset as usize) };
-            let count = sh.sh_size as usize / std::mem::size_of::<Sym>();
+            let (sym_off, sym_len) = self.section_bounds(sh)?;
+            let (str_off, str_len) = self.section_bounds(str_sh)?;
+            let sym_base = unsafe { self.base.add(sym_off) };
+            let count = sym_len / std::mem::size_of::<Sym>();
             for j in 0..count {
                 let sym = unsafe { &*(sym_base.add(j * std::mem::size_of::<Sym>()) as *const Sym) };
                 if sym.st_value == 0 {
                     continue;
                 }
-                let name = unsafe {
-                    CStr::from_ptr(str_base.add(sym.st_name as usize) as *const c_char)
-                        .to_str()
-                        .unwrap_or("")
-                };
+                let name = self.cstr_in_strtab(str_off, str_len, sym.st_name as usize).unwrap_or("");
                 if name.starts_with(sym_name) {
                     return Some(sym.st_value as usize);
                 }

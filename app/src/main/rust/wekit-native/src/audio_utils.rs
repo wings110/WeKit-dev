@@ -267,6 +267,9 @@ pub fn silk_to_pcm(silk_path: &str, pcm_path: &str, mut sample_rate: i32) -> Res
         bail!("SKP_Silk_SDK_Get_Decoder_Size failed: {}", res);
     }
 
+    if decode_size_bytes <= 0 {
+        bail!("Invalid SILK decoder state size: {}", decode_size_bytes);
+    }
     // Allocate memory for the decoder state
     let mut decode_state_vec = vec![0u8; decode_size_bytes as usize];
     let decode_state_ptr = decode_state_vec.as_mut_ptr() as *mut std::ffi::c_void;
@@ -294,13 +297,29 @@ pub fn silk_to_pcm(silk_path: &str, pcm_path: &str, mut sample_rate: i32) -> Res
             break;
         }
 
-        // Read the actual encoded data
-        silk_reader.read_exact(&mut valid_data_buffer[..valid_data_len as usize])?;
+        let frame_len = valid_data_len as usize;
+        if frame_len > valid_data_buffer.len() {
+            bail!(
+                "Invalid SILK frame length {} (max {})",
+                frame_len,
+                valid_data_buffer.len()
+            );
+        }
 
-        let mut out_offset = 0;
-        let mut frames = 0;
+        // Read the actual encoded data
+        silk_reader.read_exact(&mut valid_data_buffer[..frame_len])?;
+
+        let mut out_offset = 0usize;
+        let mut frames = 0usize;
 
         loop {
+            if out_offset >= out_buffer.len() {
+                bail!(
+                    "SILK decode output buffer exhausted (offset {} >= capacity {})",
+                    out_offset,
+                    out_buffer.len()
+                );
+            }
             let mut out_data_len: i16 = 0;
 
             let res = unsafe {
@@ -308,7 +327,7 @@ pub fn silk_to_pcm(silk_path: &str, pcm_path: &str, mut sample_rate: i32) -> Res
                     decode_state_ptr,
                     &mut decode_control,
                     0,                                    // lostFlag
-                    valid_data_buffer.as_ptr().offset(0), // Simplified: buffer is reset per loop
+                    valid_data_buffer.as_ptr(),
                     valid_data_len as i32,
                     out_buffer.as_mut_ptr().add(out_offset),
                     &mut out_data_len,
@@ -320,10 +339,17 @@ pub fn silk_to_pcm(silk_path: &str, pcm_path: &str, mut sample_rate: i32) -> Res
                 break;
             }
 
+            if out_data_len < 0 {
+                bail!("SKP_Silk_SDK_Decode returned negative sample count: {}", out_data_len);
+            }
+            let out_len = out_data_len as usize;
+            out_offset = out_offset
+                .checked_add(out_len)
+                .filter(|&next| next <= out_buffer.len())
+                .ok_or_else(|| anyhow::anyhow!("SILK decode output length {} overflows buffer", out_len))?;
             frames += 1;
-            out_offset += out_data_len as usize;
 
-            if frames > MAX_INPUT_FRAMES || decode_control.moreInternalDecoderFrames == 0 {
+            if frames >= MAX_INPUT_FRAMES || decode_control.moreInternalDecoderFrames == 0 {
                 break;
             }
         }

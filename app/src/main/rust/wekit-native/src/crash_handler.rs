@@ -681,14 +681,15 @@ unsafe extern "C" fn signal_handler(sig: c_int, info: *mut siginfo_t, ctx: *mut 
             _exit(1);
         }
 
-        loge!("========================================");
-        loge!("!!! Native crash detected !!!");
-        loge!("Signal: {} ({})", sig, signal_name(sig));
-        loge!("Description: {}", signal_description(sig));
+        // Async-signal-safe stderr notification only (no heap allocation / formatting).
+        let stderr = Writer::new(libc::STDERR_FILENO);
+        stderr.bytes(b"=== Native crash detected (signal=");
+        stderr.i32_dec(sig);
+        stderr.bytes(b") ===\n");
 
         write_crash_log(sig, info, ctx);
 
-        logi!("Crash log written — calling original handler");
+        stderr.bytes(b"Crash log written; chaining original handler.\n");
 
         // ── Invoke the previously-registered handler ──────────────────────────────
         let old = G_OLD_HANDLERS[sig as usize].assume_init_ref();

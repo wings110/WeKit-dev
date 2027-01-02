@@ -137,17 +137,13 @@ object WeDatabaseListenerApi : ApiFeature() {
                 name = "insertWithOnConflict"
                 parameters(String::class, String::class, ContentValues::class, Int::class)
             }.hookAfter {
-                try {
-                    if (insertListeners.isEmpty()) return@hookAfter
+                if (insertListeners.isEmpty()) return@hookAfter
 
-                    val table = args[0] as String
-                    val values = args[2] as ContentValues
+                val table = args[0] as String
+                val values = args[2] as ContentValues
 
-                    logWithStack("Insert", table, args, result)
-                    insertListeners.forEach { it.onInsert(table, values) }
-                } catch (e: Throwable) {
-                    WeLogger.e(TAG, "Insert dispatch failed", e)
-                }
+                logWithStack("Insert", table, args, result)
+                insertListeners.forEach { it.onInsert(table, values) }
             }
     }
 
@@ -169,23 +165,19 @@ object WeDatabaseListenerApi : ApiFeature() {
                     )
                 }
                 .hookBefore {
-                    try {
-                        if (updateListeners.isEmpty()) return@hookBefore
+                    if (updateListeners.isEmpty()) return@hookBefore
 
-                        val table = args[0] as String
-                        val values = args[1] as ContentValues
-                        val whereClause = args[2] as String?
+                    val table = args[0] as String
+                    val values = args[1] as ContentValues
+                    val whereClause = args[2] as String?
 
-                        @Suppress("UNCHECKED_CAST")
-                        val whereArgs = args[3] as Array<String>?
-                        val conflictAlgorithm = args[4] as Int
+                    @Suppress("UNCHECKED_CAST")
+                    val whereArgs = args[3] as Array<String>?
+                    val conflictAlgorithm = args[4] as Int
 
-                        logWithStack("Update", table, args)
+                    logWithStack("Update", table, args)
 
-                        updateListeners.forEach { it.onUpdate(table, values, whereClause, whereArgs, conflictAlgorithm) }
-                    } catch (e: Throwable) {
-                        WeLogger.e(TAG, "update dispatch failed", e)
-                    }
+                    updateListeners.forEach { it.onUpdate(table, values, whereClause, whereArgs, conflictAlgorithm) }
                 }
         }
     }
@@ -211,28 +203,24 @@ object WeDatabaseListenerApi : ApiFeature() {
                 parameters(String::class, Array<Any>::class)
             }
             .hookBefore {
-                try {
-                    if (queryListeners.isEmpty()) return@hookBefore
+                if (queryListeners.isEmpty()) return@hookBefore
 
-                    val sql = args[0] as? String ?: return@hookBefore
-                    var currentSql = sql
+                val sql = args[0] as? String ?: return@hookBefore
+                var currentSql = sql
 
-                    logWithStack("rawQuery", "N/A", args)
+                logWithStack("rawQuery", "N/A", args)
 
-                    queryListeners.forEach { listener ->
-                        listener.onQuery(currentSql)?.let { currentSql = it }
-                    }
+                queryListeners.forEach { listener ->
+                    listener.onQuery(currentSql)?.let { currentSql = it }
+                }
 
-                    if (currentSql != sql) {
-                        args[0] = currentSql
-                        if (Preferences.verboseLog)
-                            WeLogger.d(
-                                TAG,
-                                "[rawQuery] SQL modified: $sql -> $currentSql, stack=${WeLogger.currentStackTrace}"
-                            )
-                    }
-                } catch (e: Throwable) {
-                    WeLogger.e(TAG, "New version query dispatch failed", e)
+                if (currentSql != sql) {
+                    args[0] = currentSql
+                    if (Preferences.verboseLog)
+                        WeLogger.d(
+                            TAG,
+                            "[rawQuery] SQL modified: $sql -> $currentSql, stack=${WeLogger.currentStackTrace}"
+                        )
                 }
             }
     }
@@ -242,32 +230,28 @@ object WeDatabaseListenerApi : ApiFeature() {
             name = "rawQueryWithFactory"
             parameterCount = 5
         }.hookBefore {
-            try {
-                if (queryListeners.isEmpty()) return@hookBefore
+            if (queryListeners.isEmpty()) return@hookBefore
 
-                val sql = args[1] as? String ?: return@hookBefore
-                var currentSql = sql
+            val sql = args[1] as? String ?: return@hookBefore
+            var currentSql = sql
 
-                logWithStack(
-                    "rawQueryWithFactory",
-                    args[3] as? String ?: "N/A",
-                    args
-                )
+            logWithStack(
+                "rawQueryWithFactory",
+                args[3] as? String ?: "N/A",
+                args
+            )
 
-                queryListeners.forEach { listener ->
-                    listener.onQuery(currentSql)?.let { currentSql = it }
-                }
+            queryListeners.forEach { listener ->
+                listener.onQuery(currentSql)?.let { currentSql = it }
+            }
 
-                if (currentSql != sql) {
-                    args[1] = currentSql
-                    if (Preferences.verboseLog)
-                        WeLogger.d(
-                            TAG,
-                            "[rawQueryWithFactory] SQL modified: $sql -> $currentSql, stack=${WeLogger.currentStackTrace}"
-                        )
-                }
-            } catch (e: Throwable) {
-                WeLogger.e(TAG, "Old version query dispatch failed", e)
+            if (currentSql != sql) {
+                args[1] = currentSql
+                if (Preferences.verboseLog)
+                    WeLogger.d(
+                        TAG,
+                        "[rawQueryWithFactory] SQL modified: $sql -> $currentSql, stack=${WeLogger.currentStackTrace}"
+                    )
             }
         }
     }

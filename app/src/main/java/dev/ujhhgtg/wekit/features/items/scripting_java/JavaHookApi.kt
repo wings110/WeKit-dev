@@ -28,7 +28,7 @@ object JavaHookApi : ApiFeature() {
         val unhook = (member as Executable).hookBeforeDirectly {
             runCatching {
                 result = consumer.accept(this)
-            }.onFailure { WeLogger.e(TAG, "failed to execute script hookBefore action") }
+            }.onFailure { WeLogger.e(TAG, "failed to execute script hookBefore action", it) }
         }
         val handle = HookHandle(unhook)
         hooks.add(handle)
@@ -39,7 +39,7 @@ object JavaHookApi : ApiFeature() {
         val unhook = (member as Executable).hookAfterDirectly {
             runCatching {
                 consumer.accept(this)
-            }.onFailure { WeLogger.e(TAG, "failed to execute script hookAfter action") }
+            }.onFailure { WeLogger.e(TAG, "failed to execute script hookAfter action", it) }
         }
         val handle = HookHandle(unhook)
         hooks.add(handle)
@@ -50,7 +50,7 @@ object JavaHookApi : ApiFeature() {
         val unhook = (member as Executable).hookBeforeDirectly {
             runCatching {
                 result = function.apply(this)
-            }.onFailure { WeLogger.e(TAG, "failed to execute script hookReplace action") }
+            }.onFailure { WeLogger.e(TAG, "failed to execute script hookReplace action", it) }
         }
         val handle = HookHandle(unhook)
         hooks.add(handle)

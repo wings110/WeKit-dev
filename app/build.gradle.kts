@@ -128,7 +128,10 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             optimization.enable = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                file("src/main/keepRules/rules.keep"),
+            )
             signingConfig = signingConfigs.getByName(if (foundKeystore) "release" else "debug")
         }
     }
@@ -241,8 +244,35 @@ val validateDesktopDexResolvers = tasks.register<ValidateDesktopDexResolversTask
     )
 }
 
+val checkNativeLibFreshness = tasks.register("checkNativeLibFreshness") {
+    description = "Warn when prebuilt libwekit_native.so is missing or older than Rust sources"
+    group = "wekit"
+    doLast {
+        val nativeLib = file("src/main/jniLibs/arm64-v8a/libwekit_native.so")
+        val rustSrcDir = file("src/main/rust/wekit-native/src")
+        if (!nativeLib.isFile) {
+            logger.warn(
+                "WEKIT: {} is missing. Run './x build' so Gradle does not ship without the native library.",
+                nativeLib.path,
+            )
+            return@doLast
+        }
+        val newestRust = rustSrcDir.walkTopDown()
+            .filter { it.isFile && it.extension == "rs" }
+            .maxOfOrNull { it.lastModified() }
+            ?: 0L
+        if (newestRust > nativeLib.lastModified()) {
+            logger.warn(
+                "WEKIT: {} is older than Rust sources in {}. Run './x build' to rebuild it.",
+                nativeLib.path,
+                rustSrcDir.path,
+            )
+        }
+    }
+}
+
 tasks.named("preBuild") {
-    dependsOn(validateDesktopDexResolvers)
+    dependsOn(validateDesktopDexResolvers, checkNativeLibFreshness)
 }
 
 val generateNewFeatures = tasks.register<GenerateNewFeaturesTask>("generateNewFeatures") {

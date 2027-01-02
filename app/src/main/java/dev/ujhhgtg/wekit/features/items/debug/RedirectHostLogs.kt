@@ -43,12 +43,10 @@ object RedirectHostLogs : ClickableFeature() {
                     parameterCount = 3
                     modifiers(Modifiers.STATIC)
                 }.hookBefore {
-                    runCatching {
-                        val tag = args[0] as String
-                        var formatString = args[1] as String
-                        formatString = formatString.format(*(args[2] as Array<*>))
-                        WeLogger.v(TAG, "[V] [$tag] $formatString")
-                    }
+                    val tag = args[0] as String
+                    var formatString = args[1] as String
+                    formatString = formatString.format(*(args[2] as Array<*>))
+                    WeLogger.v(TAG, "[V] [$tag] $formatString")
                 }
 
             if (getBoolOrFalse("${KEY_PREFIX}d"))
@@ -57,12 +55,10 @@ object RedirectHostLogs : ClickableFeature() {
                     parameterCount = 3
                     modifiers(Modifiers.STATIC)
                 }.hookBefore {
-                    runCatching {
-                        val tag = args[0] as String
-                        var formatString = args[1] as String
-                        formatString = formatString.format(*(args[2] as Array<*>))
-                        WeLogger.d(TAG, "[D] [$tag] $formatString")
-                    }
+                    val tag = args[0] as String
+                    var formatString = args[1] as String
+                    formatString = formatString.format(*(args[2] as Array<*>))
+                    WeLogger.d(TAG, "[D] [$tag] $formatString")
                 }
 
             if (getBoolOrFalse("${KEY_PREFIX}i"))
@@ -71,12 +67,10 @@ object RedirectHostLogs : ClickableFeature() {
                     parameterCount = 3
                     modifiers(Modifiers.STATIC)
                 }.hookBefore {
-                    runCatching {
-                        val tag = args[0] as String
-                        var formatString = args[1] as String
-                        formatString = formatString.format(*(args[2] as Array<*>))
-                        WeLogger.i(TAG, "[I] [$tag] $formatString")
-                    }
+                    val tag = args[0] as String
+                    var formatString = args[1] as String
+                    formatString = formatString.format(*(args[2] as Array<*>))
+                    WeLogger.i(TAG, "[I] [$tag] $formatString")
                 }
 
             if (getBoolOrFalse("${KEY_PREFIX}w"))
@@ -85,12 +79,10 @@ object RedirectHostLogs : ClickableFeature() {
                     parameterCount = 3
                     modifiers(Modifiers.STATIC)
                 }.hookBefore {
-                    runCatching {
-                        val tag = args[0] as String
-                        var formatString = args[1] as String
-                        formatString = formatString.format(*(args[2] as Array<*>))
-                        WeLogger.w(TAG, "[W] [$tag] $formatString")
-                    }
+                    val tag = args[0] as String
+                    var formatString = args[1] as String
+                    formatString = formatString.format(*(args[2] as Array<*>))
+                    WeLogger.w(TAG, "[W] [$tag] $formatString")
                 }
 
             if (getBoolOrFalse("${KEY_PREFIX}e"))
@@ -99,12 +91,10 @@ object RedirectHostLogs : ClickableFeature() {
                     parameterCount = 3
                     modifiers(Modifiers.STATIC)
                 }.hookBefore {
-                    runCatching {
-                        val tag = args[0] as String
-                        var formatString = args[1] as String
-                        formatString = formatString.format(*(args[2] as Array<*>))
-                        WeLogger.e(TAG, "[E] [$tag] $formatString")
-                    }
+                    val tag = args[0] as String
+                    var formatString = args[1] as String
+                    formatString = formatString.format(*(args[2] as Array<*>))
+                    WeLogger.e(TAG, "[E] [$tag] $formatString")
                 }
         }
     }

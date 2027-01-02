@@ -6,6 +6,10 @@
     native <methods>;
 }
 
+# Xposed entry points (loaded by class name from xposed_init / java_init.list)
+-keep public class dev.ujhhgtg.wekit.loader.entry.xp51.Xp51HookEntry { *; }
+-keep public class dev.ujhhgtg.wekit.loader.entry.lxp.LxpHookEntry { *; }
+
 # libxposed
 -dontwarn io.github.libxposed.annotation.**
 

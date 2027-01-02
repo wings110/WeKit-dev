@@ -762,7 +762,7 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     // if using Shell.cmd or su -c without -mm, the view of /data/user/0 is restricted
                                     paths.forEach { path ->
-                                        ProcessBuilder("su", "-mm", "-c", "rm -rf $path")
+                                        ProcessBuilder("su", "-mm", "-c", "rm -rf '$path'")
                                             .redirectErrorStream(true)
                                             .start()
                                     }

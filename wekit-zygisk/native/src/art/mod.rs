@@ -808,9 +808,7 @@ pub fn unhook_method(_env: *mut RawJNIEnv, target_art: usize, backup_art: usize)
 }
 
 /// Toggle Runtime debug state around DexFile_setTrusted for OEM compatibility.
-/// Probes debug_state_ offset using a scratch buffer, then writes 2/0 directly to memory.
-static G_DEBUG_STATE_OFFSET: AtomicUsize = AtomicUsize::new(usize::MAX);
-
+/// Uses SetJavaDebuggable directly without stack-forged Runtime probing.
 unsafe fn set_trust_debug_state(enabled: bool) {
     let instance_ptr = G_RUNTIME_INSTANCE.load(Ordering::Relaxed);
     if instance_ptr == 0 {
@@ -821,44 +819,6 @@ unsafe fn set_trust_debug_state(enabled: bool) {
         return;
     }
 
-    // Probe debug_state_ offset once, cache result
-    let mut offset = G_DEBUG_STATE_OFFSET.load(Ordering::Relaxed);
-    if offset == usize::MAX {
-        let set_dbg = G_SET_RUNTIME_DEBUG_STATE.load(Ordering::Relaxed);
-        if set_dbg != 0 {
-            // Call SetRuntimeDebugState on zeroed scratch, scan for the written byte
-            let mut scratch = [0u8; 4096];
-            let f: unsafe extern "C" fn(*mut u8, libc::c_int) = std::mem::transmute(set_dbg);
-            f(scratch.as_mut_ptr(), 1);
-            offset = usize::MAX; // not found
-            let mut i = 1usize;
-            while i + 4 <= scratch.len() {
-                let mut v = 0u32;
-                std::ptr::copy_nonoverlapping(
-                    scratch.as_ptr().add(i),
-                    &mut v as *mut u32 as *mut u8,
-                    4,
-                );
-                if v == 1 {
-                    offset = i;
-                    break;
-                }
-                i += 1;
-            }
-        } else {
-            offset = 0; // function unavailable, skip memory write
-        }
-        G_DEBUG_STATE_OFFSET.store(offset, Ordering::Relaxed);
-    }
-
-    // Write debug_state_ directly (enabled=2, disabled=0)
-    if offset != usize::MAX && offset != 0 {
-        let state: u32 = if enabled { 2 } else { 0 };
-        let ptr = (runtime as *mut u8).add(offset) as *mut u32;
-        ptr.write_volatile(state);
-    }
-
-    // SetJavaDebuggable
     let set_dbgbl = G_SET_JAVA_DEBUGGABLE.load(Ordering::Relaxed);
     if set_dbgbl != 0 {
         let f: unsafe extern "C" fn(*mut std::ffi::c_void, bool) = std::mem::transmute(set_dbgbl);

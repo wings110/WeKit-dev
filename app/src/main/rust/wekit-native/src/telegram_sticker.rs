@@ -486,7 +486,15 @@ fn remove_rounded_canvas_alpha(alpha: &mut [u8], width: usize, height: usize) ->
     true
 }
 
+const MAX_TGS_INPUT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TGS_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TGS_FRAMES: usize = 600;
+
 pub fn tgs_to_gif(input_path: &str, output_path: &str, target_fps: f32) -> Result<(), String> {
+    let meta = fs::metadata(input_path).map_err(|error| format!("stat TGS: {error}"))?;
+    if meta.len() > MAX_TGS_INPUT_BYTES {
+        return Err(format!("TGS input exceeds limit ({} bytes)", meta.len()));
+    }
     let input = fs::read(input_path).map_err(|error| format!("read TGS: {error}"))?;
     let json = decompress_tgs(&input)?;
     let animation =
@@ -494,6 +502,9 @@ pub fn tgs_to_gif(input_path: &str, output_path: &str, target_fps: f32) -> Resul
 
     let source_fps = animation.frame_rate.max(1.0);
     let target_fps = target_fps.clamp(1.0, source_fps);
+    if !animation.in_point.is_finite() || !animation.out_point.is_finite() {
+        return Err("TGS contains non-finite frame range".to_string());
+    }
     let start = animation.in_point.floor();
     let end = animation.out_point.ceil().max(start + 1.0);
     let frame_step = (source_fps / target_fps).round().max(1.0);
@@ -501,6 +512,9 @@ pub fn tgs_to_gif(input_path: &str, output_path: &str, target_fps: f32) -> Resul
     let mut frames = Vec::new();
     let mut frame = start;
     while frame < end {
+        if frames.len() >= MAX_TGS_FRAMES {
+            return Err(format!("TGS exceeds maximum frame count ({MAX_TGS_FRAMES})"));
+        }
         frames.push(frame);
         frame += frame_step;
     }
@@ -549,13 +563,24 @@ pub fn tgs_to_gif(input_path: &str, output_path: &str, target_fps: f32) -> Resul
 
 fn decompress_tgs(input: &[u8]) -> Result<String, String> {
     if input.starts_with(&[0x1f, 0x8b]) {
-        let mut decoder = GzDecoder::new(input);
+        let decoder = GzDecoder::new(input);
+        let mut limited = decoder.take((MAX_TGS_DECOMPRESSED_BYTES + 1) as u64);
         let mut output = String::new();
-        decoder
+        limited
             .read_to_string(&mut output)
             .map_err(|error| format!("decompress TGS: {error}"))?;
+        if output.len() > MAX_TGS_DECOMPRESSED_BYTES {
+            return Err(format!(
+                "decompressed TGS exceeds limit ({MAX_TGS_DECOMPRESSED_BYTES} bytes)"
+            ));
+        }
         Ok(output)
     } else {
+        if input.len() > MAX_TGS_DECOMPRESSED_BYTES {
+            return Err(format!(
+                "TGS JSON exceeds limit ({MAX_TGS_DECOMPRESSED_BYTES} bytes)"
+            ));
+        }
         std::str::from_utf8(input)
             .map(str::to_owned)
             .map_err(|_| "TGS is not gzip or UTF-8 Lottie JSON".to_string())

@@ -324,7 +324,30 @@ fn handle_telegram_request(client: c_int, user_id: i32) -> bool {
         && send_file(client, &format!("{db}-shm"), false)
 }
 
-/// Background worker: loop accept, check is_enabled_target per connection, serve or reject.
+/// Verify the connected abstract socket peer matches the target app UID.
+fn verify_peer_uid(client_fd: c_int, expected_uid: i32) -> bool {
+    if expected_uid < 0 {
+        return false;
+    }
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            client_fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    rc == 0 && len == std::mem::size_of::<libc::ucred>() as libc::socklen_t && cred.uid == expected_uid as u32
+}
+
+/// Background worker: loop accept, verify peer UID and target state per connection, serve or reject.
 fn telegram_worker(server_fd: c_int, uid: i32, process_name: String) {
     let user_id = uid / APP_USER_RANGE;
     loop {
@@ -341,6 +364,11 @@ fn telegram_worker(server_fd: c_int, uid: i32, process_name: String) {
         };
         if client < 0 {
             break;
+        }
+        if !verify_peer_uid(client, uid) {
+            let _ = write_u8_to_fd(client, TELEGRAM_RESPONSE_DISABLED);
+            unsafe { libc::close(client) };
+            continue;
         }
         if !is_enabled_target(uid, &process_name) {
             let _ = write_u8_to_fd(client, TELEGRAM_RESPONSE_DISABLED);

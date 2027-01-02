@@ -219,6 +219,9 @@ unsafe fn receive_snapshot_file(sock: libc::c_int, dst_fd: libc::c_int) -> Resul
         let mut got = 0usize;
         while got < chunk {
             let n = libc::read(sock, buf[got..].as_mut_ptr().cast(), chunk - got);
+            if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
             if n <= 0 {
                 return Err(());
             }
@@ -227,6 +230,9 @@ unsafe fn receive_snapshot_file(sock: libc::c_int, dst_fd: libc::c_int) -> Resul
         let mut written = 0usize;
         while written < chunk {
             let n = libc::write(dst_fd, buf[written..].as_ptr().cast(), chunk - written);
+            if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
             if n <= 0 {
                 return Err(());
             }

@@ -116,7 +116,12 @@ object DexCacheManager {
                 json.put(key, value)
             }
 
-            cacheFile.writeText(json.toString(2))
+            val tmpFile = java.io.File(cacheFile.parentFile, "${cacheFile.name}.tmp")
+            tmpFile.writeText(json.toString(2))
+            if (!tmpFile.renameTo(cacheFile)) {
+                tmpFile.copyTo(cacheFile, overwrite = true)
+                tmpFile.delete()
+            }
             jsonCache[item.technicalId] = json
             WeLogger.d(TAG, "cache saved for: ${item.technicalPath}")
         } catch (e: Exception) {

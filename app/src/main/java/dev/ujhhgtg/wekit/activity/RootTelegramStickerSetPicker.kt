@@ -196,8 +196,8 @@ object RootTelegramStickerSetRepository {
                 append("cp -f ${"$sourcePath-wal".shellLiteral()} ${"${destination.absolutePath}-wal".shellLiteral()} || exit 1; fi; ")
                 append("if [ -f ${"$sourcePath-shm".shellLiteral()} ]; then ")
                 append("cp -f ${"$sourcePath-shm".shellLiteral()} ${"${destination.absolutePath}-shm".shellLiteral()} || exit 1; fi; ")
-                append("chown $applicationUid:$applicationUid $targetDirectory/*; ")
-                append("chmod 600 $targetDirectory/*")
+                append("chown $applicationUid:$applicationUid ${targetDirectory.shellLiteral()}/*; ")
+                append("chmod 600 ${targetDirectory.shellLiteral()}/*")
             }
             val result = executeRootCommand(command)
             require(result.isSuccess && destination.isFile && destination.length() > 0L) {

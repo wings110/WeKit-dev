@@ -27,7 +27,13 @@ fn read_exact_fd(fd: c_int, buf: &mut [u8]) -> io::Result<()> {
         match n {
             n if n > 0 => total += n as usize,
             0 => return Err(io::Error::new(ErrorKind::UnexpectedEof, "fd closed")),
-            _ => return Err(io::Error::last_os_error()),
+            _ => {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return Err(err);
+            }
         }
     }
     Ok(())
@@ -39,7 +45,13 @@ fn write_exact_fd(fd: c_int, buf: &[u8]) -> io::Result<()> {
         let n = unsafe { libc::write(fd, buf[total..].as_ptr() as *const _, buf.len() - total) };
         match n {
             n if n > 0 => total += n as usize,
-            _ => return Err(io::Error::last_os_error()),
+            _ => {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return Err(err);
+            }
         }
     }
     Ok(())
